@@ -1358,6 +1358,23 @@
   font-size: 1rem;
   background: #f0fdfa;
 }
+.dev-refund-method-wrap {
+  display: grid;
+  gap: 3px;
+  color: #64748b;
+  font-size: 0.66rem;
+  font-weight: 800;
+}
+.dev-refund-method {
+  min-width: 145px;
+  height: 42px;
+  border: 1.5px solid #99f6e4;
+  border-radius: 12px;
+  padding: 0 9px;
+  background: #fff;
+  color: #134e4a;
+  font-weight: 700;
+}
 .dev-empty {
   text-align: center;
   padding: 32px 16px;

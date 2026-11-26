@@ -511,16 +511,20 @@
       }
 
       if (id === 'tipos-pago-dia') {
-        const now = new Date();
-        const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-        const dayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-        const toDateParam = date => [
-          date.getFullYear(),
-          String(date.getMonth() + 1).padStart(2, '0'),
-          String(date.getDate()).padStart(2, '0')
-        ].join('-');
-        const date = toDateParam(dayStart);
-        const end = toDateParam(dayEnd);
+        const parts = new Intl.DateTimeFormat('en-US', {
+          timeZone: 'America/Caracas',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit'
+        }).formatToParts(new Date());
+        const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+        const date = `${values.year}-${values.month}-${values.day}`;
+        const [year, month, day] = date.split('-').map(Number);
+        const end = new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
+        const displayDate = new Intl.DateTimeFormat('es-VE', {
+          timeZone: 'America/Caracas',
+          dateStyle: 'short'
+        }).format(new Date(`${date}T12:00:00Z`));
         const data = await getJson(`/api/reportes/tipos-pago?start=${encodeURIComponent(date)}&end=${encodeURIComponent(end)}`);
         const resumen = asList(data, 'resumen');
         const totales = data.totales || {};
@@ -535,7 +539,7 @@
           </tr>
         `);
         show(`
-          <p class="rpt-period">Fecha: ${escapeHtml(dayStart.toLocaleDateString('es-VE'))}</p>
+          <p class="rpt-period">Fecha: ${escapeHtml(displayDate)} (Caracas)</p>
           <div class="rpt-kpis">
             <div class="rpt-kpi"><span>Total USD</span><strong>$${money(totales.total_usd)}</strong></div>
             <div class="rpt-kpi"><span>Total Bs</span><strong>${money(totales.total_bs)}</strong></div>

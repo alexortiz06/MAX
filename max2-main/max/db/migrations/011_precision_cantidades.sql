@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS `devoluciones` (
   `cantidad` DECIMAL(12,6) NOT NULL DEFAULT 0,
   `monto_reembolsado` DECIMAL(12,2) NOT NULL DEFAULT 0,
   `tasa_dolar` DECIMAL(12,4) DEFAULT NULL,
+  `forma_reembolso` VARCHAR(80) DEFAULT NULL,
   PRIMARY KEY (`id_devolucion`),
   KEY `idx_dev_detalle` (`id_detalle`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

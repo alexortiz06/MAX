@@ -193,7 +193,8 @@ CREATE TABLE `devoluciones` (
   `fecha_hora` datetime NOT NULL,
   `cantidad` decimal(12,6) NOT NULL,
   `monto_reembolsado` decimal(10,2) NOT NULL,
-  `tasa_dolar` decimal(10,2) DEFAULT NULL COMMENT 'Tasa del d??lar del d??a en que se realiz?? la devoluci??n'
+  `tasa_dolar` decimal(10,2) DEFAULT NULL COMMENT 'Tasa del d??lar del d??a en que se realiz?? la devoluci??n',
+  `forma_reembolso` varchar(80) DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 -- --------------------------------------------------------

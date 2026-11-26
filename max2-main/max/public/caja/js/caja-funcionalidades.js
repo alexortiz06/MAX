@@ -1,6 +1,12 @@
 // JS para mejorar la experiencia de Caja: carrito, cálculo y visualización de promociones
 let cajaCart = [];
 let productosCache = [];
+let productosCajaLoadPromise = null;
+let productosCajaRetryTimer = null;
+let productosCajaRetryDelayMs = 5000;
+let productosCajaLastLoadAt = 0;
+let productosCajaLoaded = false;
+const PRODUCTOS_CAJA_REFRESH_INTERVAL_MS = 15000;
 let promocionesCache = [];
 let categoriasCache = [];
 let selectedCartIdx = null;
@@ -12,6 +18,8 @@ const CAJA_MAYOR_MODE = window.maxSetupFeatureEnabled('cajaMayor')
   && new URLSearchParams(window.location.search).get('modo') === 'mayor';
 let posMayorProduct = null;
 let posMayorSelectedTalla = null;
+let posValeryUIInitialized = false;
+let cajaTasaRefreshTimer = null;
 
 function apiBase() {
   const saved = localStorage.getItem('serverBaseUrl');
@@ -246,7 +254,7 @@ function applyStockUpdates(updates) {
   if (missing) {
     // Producto nuevo o cache incompleto → recargar catálogo completo
     if (typeof loadProductosForCaja === 'function') {
-      loadProductosForCaja().catch(() => {});
+      loadProductosForCaja({ force: true }).catch(() => {});
     }
     return;
   }
@@ -644,31 +652,74 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (precioBsEl) precioBsEl.addEventListener('input', calcularTotalesForm);
     initPosValeryUI();
     // Mantener tasa actualizada si hay internet
-    setInterval(() => { refreshTasaFromServer(false).catch(() => {}); }, TASA_REFRESH_MS);
+    if (!cajaTasaRefreshTimer) {
+      cajaTasaRefreshTimer = setInterval(() => { refreshTasaFromServer(false).catch(() => {}); }, TASA_REFRESH_MS);
+    }
     console.log('=== CAJA INICIADA ===');
   }
 });
 
-async function loadProductosForCaja() {
-  try {
-    const res = await posFetch('/api/productos');
-    const data = await res.json();
-    productosCache = data.productos || [];
-    const sel = document.getElementById('ventaProducto');
-    if (sel) {
-      sel.innerHTML = `<option value="">Selecciona producto</option>`;
-      productosCache.forEach(p => {
-        const opt = document.createElement('option');
-        opt.value = p.id_producto;
-        opt.textContent = `${p.marca || ''} - ${p.nombre} - $${parseFloat(p.precio_venta||0).toFixed(2)} | Stock: ${formatStockLabel(p.inventario, p.unidad_medida)}`;
-        sel.appendChild(opt);
-      });
-      sel.addEventListener('change', onProductoChange);
-    }
-    if (typeof renderPosProductGrid === 'function') renderPosProductGrid();
-  } catch (e) {
-    console.error('Error cargando productos para caja:', e);
+async function loadProductosForCaja({ force = false } = {}) {
+  if (productosCajaLoadPromise) return productosCajaLoadPromise;
+  if (!force && productosCajaLoaded && Date.now() - productosCajaLastLoadAt < PRODUCTOS_CAJA_REFRESH_INTERVAL_MS) {
+    return true;
   }
+
+  productosCajaLoadPromise = (async () => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try {
+      const res = await posFetch('/api/productos', { signal: controller.signal });
+      if (!res.ok) throw new Error(`Error HTTP ${res.status} al cargar productos`);
+      const data = await res.json();
+      if (!data || !Array.isArray(data.productos)) {
+        throw new Error('Respuesta inválida al cargar productos');
+      }
+
+      productosCache = data.productos;
+      productosCajaLoaded = true;
+      productosCajaLastLoadAt = Date.now();
+      productosCajaRetryDelayMs = 5000;
+      if (productosCajaRetryTimer) {
+        clearTimeout(productosCajaRetryTimer);
+        productosCajaRetryTimer = null;
+      }
+
+      const sel = document.getElementById('ventaProducto');
+      if (sel) {
+        sel.innerHTML = `<option value="">Selecciona producto</option>`;
+        productosCache.forEach(p => {
+          const opt = document.createElement('option');
+          opt.value = p.id_producto;
+          opt.textContent = `${p.marca || ''} - ${p.nombre} - $${parseFloat(p.precio_venta||0).toFixed(2)} | Stock: ${formatStockLabel(p.inventario, p.unidad_medida)}`;
+          sel.appendChild(opt);
+        });
+        sel.onchange = onProductoChange;
+      }
+      if (typeof renderPosProductGrid === 'function') renderPosProductGrid();
+      return true;
+    } catch (e) {
+      console.error('Error cargando productos para caja:', e);
+      if (!productosCajaLoaded && !productosCajaRetryTimer) {
+        const delay = productosCajaRetryDelayMs;
+        productosCajaRetryDelayMs = Math.min(productosCajaRetryDelayMs * 2, 60000);
+        productosCajaRetryTimer = setTimeout(() => {
+          productosCajaRetryTimer = null;
+          loadProductosForCaja({ force: true }).catch(() => {});
+        }, delay);
+        const grid = document.getElementById('posProductGrid');
+        if (grid && !productosCache.length) {
+          grid.innerHTML = '<div style="grid-column:1/-1;padding:24px;color:#b91c1c;text-align:center;">No se pudo cargar el catálogo. Reintentando automáticamente…</div>';
+        }
+      }
+      return false;
+    } finally {
+      clearTimeout(timeout);
+      productosCajaLoadPromise = null;
+    }
+  })();
+
+  return productosCajaLoadPromise;
 }
 
 // Aplica la respuesta de la API a tasaState
@@ -1995,7 +2046,8 @@ function restorePosSearchFocus() {
 }
 
 function initPosValeryUI() {
-  if (!document.getElementById('posProductGrid')) return;
+  if (posValeryUIInitialized || !document.getElementById('posProductGrid')) return;
+  posValeryUIInitialized = true;
 
   // Reloj
   const clock = document.getElementById('posClock');

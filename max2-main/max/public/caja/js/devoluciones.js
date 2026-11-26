@@ -2,6 +2,16 @@
   devoluciones.js — módulo de devoluciones en caja
 */
 (function () {
+  const FORMAS_REEMBOLSO = [
+    'Efectivo',
+    'Punto de venta',
+    'Pago móvil',
+    'Transferencia',
+    'Efectivo $',
+    'Cashea',
+    'Biopago'
+  ];
+
   function devFetch(path, opts) {
     if (typeof posFetch === 'function') return posFetch(path, opts);
     const base = (localStorage.getItem('serverBaseUrl') || '').replace(/\/$/, '');
@@ -91,7 +101,9 @@
         if (!btn) return;
         const id = Number(btn.getAttribute('data-dev-return'));
         const max = Number(btn.getAttribute('data-dev-max'));
-        if (id) procesarDevolucion(id, max);
+        const line = btn.closest('.dev-line');
+        const method = line && line.querySelector('.dev-refund-method');
+        if (id) procesarDevolucion(id, max, method ? method.value : '');
       });
       resultados.addEventListener('input', (e) => {
         const input = e.target.closest('.dev-qty');
@@ -212,6 +224,13 @@
                     <strong class="dev-refund">${can ? refund : '—'}</strong>
                   </div>
                   <input class="dev-qty" id="devQty-${det.id_detalle}" type="number" min="${step}" max="${disponible || 1}" step="${step}" value="${qtyVal}" data-precio="${precio}" ${can ? '' : 'disabled'}>
+                  <label class="dev-refund-method-wrap">
+                    <span>Forma de reembolso</span>
+                    <select class="dev-refund-method" aria-label="Forma de reembolso" ${can ? '' : 'disabled'}>
+                      <option value="" selected disabled>Elige una forma</option>
+                    ${FORMAS_REEMBOLSO.map((forma) => `<option value="${escapeHtml(forma)}">${escapeHtml(forma)}</option>`).join('')}
+                    </select>
+                  </label>
                   <button type="button" class="dev-btn dev-btn-ok" data-dev-return="${det.id_detalle}" data-dev-max="${disponible}" ${can ? '' : 'disabled'}>Devolver</button>
                 </div>
               </div>`;
@@ -240,12 +259,16 @@
     }
   }
 
-  async function procesarDevolucion(idDetalle, cantidadMax) {
+  async function procesarDevolucion(idDetalle, cantidadMax, formaReembolso) {
     const qtyEl = document.getElementById('devQty-' + idDetalle);
     const cantidad = parseFloat(qtyEl ? qtyEl.value : cantidadMax);
     const max = Number(cantidadMax || 0);
     if (!Number.isFinite(cantidad) || cantidad <= 0 || cantidad > max + 1e-9) {
       setMsg('devolucionMsg', 'Cantidad inválida. Máximo: ' + fmtQty(max), 'err');
+      return;
+    }
+    if (!FORMAS_REEMBOLSO.includes(formaReembolso)) {
+      setMsg('devolucionMsg', 'Selecciona la forma en que entregarás el reembolso.', 'err');
       return;
     }
     const ok = await (typeof maxConfirm === 'function'
@@ -255,14 +278,21 @@
 
     setMsg('devolucionMsg', 'Procesando devolución…');
     try {
+      const tasa = window._caja && typeof window._caja.getTasa === 'function'
+        ? Number(await window._caja.getTasa())
+        : 0;
+      if (!(tasa > 0)) throw new Error('No hay una tasa válida para registrar el reembolso.');
       const res = await devFetch('/api/devoluciones', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id_detalle: idDetalle, cantidad })
+        body: JSON.stringify({ id_detalle: idDetalle, cantidad, forma_reembolso: formaReembolso, tasa_dolar: tasa })
       });
       const data = await res.json().catch(() => ({}));
       if (data.ok) {
-        setMsg('devolucionMsg', 'Listo. Reembolso ' + fmtMoney(data.monto_reembolsado) + '. El inventario ya se restauró.', 'ok');
+        const amount = formaReembolso === 'Efectivo $'
+          ? fmtMoney(data.monto_reembolsado)
+          : Number(data.monto_reembolsado_bs || 0).toLocaleString('es-VE', { maximumFractionDigits: 0 }) + ' Bs';
+        setMsg('devolucionMsg', `Listo. Reembolso de ${amount} por ${formaReembolso}. El inventario ya se restauró.`, 'ok');
         buscarVentasCliente();
         if (Array.isArray(data.stock_updates) && typeof applyStockUpdates === 'function') {
           applyStockUpdates(data.stock_updates);
@@ -274,7 +304,7 @@
         setMsg('devolucionMsg', data.error || 'No se pudo registrar la devolución', 'err');
       }
     } catch (error) {
-      setMsg('devolucionMsg', 'Error de conexión al devolver', 'err');
+      setMsg('devolucionMsg', error.message || 'Error de conexión al devolver', 'err');
     }
   }
 

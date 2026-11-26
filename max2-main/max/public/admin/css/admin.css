@@ -3736,29 +3736,38 @@ body.max-mobile-view #reportesPanel .rpt-header-actions {
   z-index: 10050;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: clamp(8px, 2vw, 24px);
   background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(4px);
 }
 .lic-hist-dialog {
   position: relative;
-  width: min(920px, 96vw);
-  max-height: 88vh;
+  width: min(1400px, 98vw);
+  max-height: 92vh;
   overflow: auto;
   background: #fff;
-  border-radius: 14px;
-  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.28);
-  padding: 1.25rem 1.35rem 1.4rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 20px;
+  box-shadow: 0 28px 80px rgba(15, 23, 42, 0.3);
+  padding: clamp(1rem, 2vw, 1.75rem);
 }
 .lic-hist-close {
   position: absolute;
-  top: 10px;
-  right: 12px;
+  top: 14px;
+  right: 16px;
   border: 0;
-  background: transparent;
-  font-size: 1.5rem;
-  line-height: 1;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: #f1f5f9;
+  font-size: 1.45rem;
+  line-height: 36px;
   cursor: pointer;
   color: #64748b;
+}
+.lic-hist-close:hover {
+  color: #0f172a;
+  background: #e2e8f0;
 }
 .lic-hist-head {
   display: flex;
@@ -3779,8 +3788,15 @@ body.max-mobile-view #reportesPanel .rpt-header-actions {
 }
 .lic-hist-head h3 {
   margin: 0;
-  font-size: 1.25rem;
+  font-size: clamp(1.25rem, 2vw, 1.6rem);
   color: var(--text-primary);
+}
+.lic-hist-close-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  padding-right: 42px;
 }
 .lic-hist-filters {
   display: flex;
@@ -3850,10 +3866,19 @@ body.max-mobile-view #reportesPanel .rpt-header-actions {
 .lic-hist-body {
   min-height: 80px;
 }
+.lic-hist-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  overscroll-behavior-x: contain;
+}
 .lic-hist-table {
   width: 100%;
   border-collapse: collapse;
   font-size: 0.88rem;
+  min-width: 980px;
 }
 .lic-hist-table th,
 .lic-hist-table td {
@@ -3893,13 +3918,119 @@ body.max-mobile-view #reportesPanel .rpt-header-actions {
   color: #94a3b8;
   font-size: 0.82rem;
 }
+.lic-factura-preview-modal {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 10060;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(8px, 2vw, 24px);
+  background: rgba(15, 23, 42, 0.62);
+  backdrop-filter: blur(5px);
+}
+.lic-factura-preview {
+  width: min(720px, 96vw);
+  max-height: 94vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 20px;
+  box-shadow: 0 28px 80px rgba(15, 23, 42, 0.35);
+  padding: clamp(14px, 2vw, 22px);
+}
+.lic-factura-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+}
+.lic-factura-preview-head p {
+  margin: 0 0 3px;
+  color: #64748b;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.lic-factura-preview-head h2 {
+  margin: 0;
+  color: #0f172a;
+  font-size: 1.2rem;
+}
+.lic-factura-preview-close {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 50%;
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 1.5rem;
+  cursor: pointer;
+}
+.lic-factura-preview-paper {
+  display: flex;
+  justify-content: center;
+  overflow: auto;
+  min-height: 340px;
+  padding: 16px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+}
+.lic-factura-preview-paper iframe {
+  flex: 0 0 auto;
+  height: min(66vh, 680px);
+  min-height: 340px;
+  max-width: 100%;
+  border: 0;
+  background: #fff;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.16);
+}
+.lic-factura-preview-message {
+  min-height: 1.2em;
+  margin: 8px 0 0;
+  color: #475569;
+  font-size: 0.85rem;
+}
+.lic-factura-preview-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 10px;
+}
 @media (max-width: 720px) {
+  .lic-hist-dialog {
+    width: 100%;
+    max-height: 95vh;
+    border-radius: 16px;
+  }
+  .lic-hist-close-actions {
+    padding-right: 0;
+  }
+  .lic-hist-filter-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+  .lic-hist-filter-actions .btn {
+    flex: 1;
+  }
   .lic-hist-resumen {
     grid-template-columns: 1fr 1fr;
   }
-  .lic-hist-table {
-    display: block;
-    overflow-x: auto;
+  .lic-factura-preview {
+    max-height: 96vh;
+    border-radius: 16px;
+  }
+  .lic-factura-preview-paper {
+    padding: 8px;
+  }
+  .lic-factura-preview-actions .btn {
+    flex: 1;
   }
 }
 

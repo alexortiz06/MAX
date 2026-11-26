@@ -1197,13 +1197,20 @@ async function ensureDevolucionesSchema(poolConn) {
           cantidad DECIMAL(12,6) NOT NULL DEFAULT 0,
           monto_reembolsado DECIMAL(12,2) NOT NULL DEFAULT 0,
           tasa_dolar DECIMAL(12,4) DEFAULT NULL,
+          forma_reembolso VARCHAR(80) DEFAULT NULL,
           PRIMARY KEY (id_devolucion),
           KEY idx_dev_detalle (id_detalle)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
       `);
     }
+    if (!(await columnExists(db, 'devoluciones', 'tasa_dolar'))) {
+      await db.query('ALTER TABLE devoluciones ADD COLUMN tasa_dolar DECIMAL(12,4) DEFAULT NULL');
+    }
+    if (!(await columnExists(db, 'devoluciones', 'forma_reembolso'))) {
+      await db.query('ALTER TABLE devoluciones ADD COLUMN forma_reembolso VARCHAR(80) DEFAULT NULL');
+    }
   } catch (e) {
-    console.warn('No se pudo crear tabla devoluciones:', e.message || e);
+      console.warn('No se pudo preparar tabla devoluciones:', e.message || e);
   }
   try {
     await db.query('ALTER TABLE devoluciones MODIFY COLUMN cantidad DECIMAL(12,6) NOT NULL DEFAULT 0');
@@ -2081,10 +2088,15 @@ app.get('/api/devoluciones/ventas-cliente', requiereRol('cualquiera'), async (re
 // Registrar devolución de una línea de venta (parcial o total)
 app.post('/api/devoluciones', requiereRol('cualquiera'), async (req, res) => {
   const { id_detalle, cantidad } = req.body || {};
+  const formaReembolso = String(req.body && req.body.forma_reembolso || '').trim();
+  const tasaDolar = Number(req.body && req.body.tasa_dolar);
   const cant = Number(cantidad || 0);
   if (!id_detalle || !Number.isFinite(cant) || cant <= 0 ||
       Math.abs(cant * 1000000 - Math.round(cant * 1000000)) > 0.000001) {
     return res.status(400).json({ ok: false, error: 'Datos inválidos' });
+  }
+  if (!formaReembolso || formaReembolso.length > 80 || !(tasaDolar > 0) || !Number.isFinite(tasaDolar)) {
+    return res.status(400).json({ ok: false, error: 'Selecciona la forma de reembolso y confirma que la tasa esté disponible.' });
   }
   let conn;
   try {
@@ -2130,10 +2142,11 @@ app.post('/api/devoluciones', requiereRol('cualquiera'), async (req, res) => {
     const descUnit = detalle.descuento_unitario != null ? Number(detalle.descuento_unitario || 0) : 0;
     const precioNeto = Math.max(0, precioUnit - descUnit);
     const montoReembolso = Math.round(precioNeto * cant * 100) / 100;
+    const montoReembolsoBs = Math.round(montoReembolso * tasaDolar);
 
     await conn.query(
-      'INSERT INTO devoluciones (id_detalle, fecha_hora, cantidad, monto_reembolsado) VALUES (?, NOW(), ?, ?)',
-      [id_detalle, cant, montoReembolso]
+      'INSERT INTO devoluciones (id_detalle, fecha_hora, cantidad, monto_reembolsado, tasa_dolar, forma_reembolso) VALUES (?, NOW(), ?, ?, ?, ?)',
+      [id_detalle, cant, montoReembolso, tasaDolar, formaReembolso]
     );
 
     if (detalle.id_talla) {
@@ -2148,7 +2161,13 @@ app.post('/api/devoluciones', requiereRol('cualquiera'), async (req, res) => {
     await conn.commit();
     conn.release();
     const stock_updates = await broadcastStockForProducts([detalle.id_producto]);
-    return res.json({ ok: true, monto_reembolsado: montoReembolso, stock_updates });
+    return res.json({
+      ok: true,
+      monto_reembolsado: montoReembolso,
+      monto_reembolsado_bs: montoReembolsoBs,
+      forma_reembolso: formaReembolso,
+      stock_updates
+    });
   } catch (e) {
     if (conn) { try { await conn.rollback(); conn.release(); } catch (_) {} }
     console.error('Error registrando devolución:', e.message || e);
@@ -4473,12 +4492,18 @@ app.put('/api/control-precios/:id', requiereRol('administrador'), async (req, re
 // Listado de productos (para Caja) -> incluye tallas y cantidades
 app.get('/api/productos', requiereRol('cualquiera'), async (req, res) => {
   try {
-    const hasImg = await columnExists(pool, 'productos', 'ruta_imagen');
-    const hasBarcode = await columnExists(pool, 'productos', 'codigo_barras');
-    const hasStockMin = await columnExists(pool, 'productos', 'stock_minimo');
-    const hasUnidad = await columnExists(pool, 'productos', 'unidad_medida');
-    const hasUsaTallas = await columnExists(pool, 'productos', 'usa_tallas');
-    const hasEmpaque = await columnExists(pool, 'productos', 'unidades_por_empaque');
+    const [columnRows] = await pool.query(
+      `SELECT COLUMN_NAME FROM information_schema.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'productos'
+         AND COLUMN_NAME IN ('ruta_imagen', 'codigo_barras', 'stock_minimo', 'unidad_medida', 'usa_tallas', 'unidades_por_empaque')`
+    );
+    const columns = new Set(columnRows.map((row) => row.COLUMN_NAME));
+    const hasImg = columns.has('ruta_imagen');
+    const hasBarcode = columns.has('codigo_barras');
+    const hasStockMin = columns.has('stock_minimo');
+    const hasUnidad = columns.has('unidad_medida');
+    const hasUsaTallas = columns.has('usa_tallas');
+    const hasEmpaque = columns.has('unidades_por_empaque');
     const extra = [
       hasImg ? ', ruta_imagen' : '',
       hasBarcode ? ', codigo_barras' : '',
@@ -4528,7 +4553,7 @@ app.get('/api/productos', requiereRol('cualquiera'), async (req, res) => {
     res.json({ productos: rows });
   } catch (e) {
     console.error('Error listar productos publico:', e.message);
-    res.status(500).json({ productos: [] });
+    res.status(500).json({ ok: false, error: 'No se pudo cargar el catálogo de productos.' });
   }
 });
 
@@ -5987,54 +6012,152 @@ app.get('/api/reportes/inventario/lento', requiereRol('administrador'), async (r
   }
 });
 
+const CARACAS_UTC_OFFSET_MINUTES = -240;
+
+function isValidReportDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function caracasDateToDatabaseTime(value, databaseOffsetMinutes) {
+  const [year, month, day] = value.split('-').map(Number);
+  const utcMidnight = Date.UTC(year, month - 1, day);
+  const minutesAfterUtcMidnight = -CARACAS_UTC_OFFSET_MINUTES + databaseOffsetMinutes;
+  return new Date(utcMidnight + minutesAfterUtcMidnight * 60_000)
+    .toISOString()
+    .slice(0, 19)
+    .replace('T', ' ');
+}
+
 app.get('/api/reportes/tipos-pago', requiereRol('administrador'), async (req, res) => {
   try {
     await ensureVentaPagosTable(pool);
+    await ensureDevolucionesSchema(pool);
     const start = req.query.start || null;
     const end = req.query.end || null;
-    let where = '1=1';
-    const params = [];
-    if (start && end) {
-      where = 'DATE(v.fecha_hora) >= ? AND DATE(v.fecha_hora) < ?';
-      params.push(start, end);
-    } else {
-      // Mes actual por defecto
-      where = 'v.fecha_hora >= DATE_FORMAT(CURDATE(), \'%Y-%m-01\')';
+    if ((start && !end) || (!start && end) ||
+        (start && (!isValidReportDate(start) || !isValidReportDate(end) || end <= start))) {
+      return res.status(400).json({ ok: false, error: 'El rango de fechas no es válido.' });
     }
+
+    let whereVentas = 'v.fecha_hora >= DATE_FORMAT(CURDATE(), \'%Y-%m-01\')';
+    let whereDevoluciones = 'd.fecha_hora >= DATE_FORMAT(CURDATE(), \'%Y-%m-01\')';
+    let paramsVentas = [];
+    let paramsDevoluciones = [];
+    if (start && end) {
+      const [[clock]] = await pool.query(
+        'SELECT TIMESTAMPDIFF(MINUTE, UTC_TIMESTAMP(), NOW()) AS database_offset_minutes'
+      );
+      const databaseOffsetMinutes = Number(clock && clock.database_offset_minutes);
+      if (!Number.isFinite(databaseOffsetMinutes)) throw new Error('No se pudo determinar la zona horaria de la base de datos.');
+      const startDb = caracasDateToDatabaseTime(start, databaseOffsetMinutes);
+      const endDb = caracasDateToDatabaseTime(end, databaseOffsetMinutes);
+      whereVentas = 'v.fecha_hora >= ? AND v.fecha_hora < ?';
+      whereDevoluciones = 'd.fecha_hora >= ? AND d.fecha_hora < ?';
+      paramsVentas = [startDb, endDb];
+      paramsDevoluciones = [startDb, endDb];
+    }
+
     const tasaGuardada = await columnExists(pool, 'ventas', 'tasa_dolar');
-    const montoBsFallback = tasaGuardada
-      ? 'v.total_venta * COALESCE(v.tasa_dolar, 0)'
+    const fallbackVentaUsd = '(v.total_venta + COALESCE(reembolsos.total_usd, 0))';
+    const fallbackVentaBs = tasaGuardada
+      ? `${fallbackVentaUsd} * COALESCE(v.tasa_dolar, 0)`
       : '0';
-    const [rows] = await pool.query(
+    const tasaReembolso = tasaGuardada
+      ? 'COALESCE(d.tasa_dolar, v.tasa_dolar, 0)'
+      : 'COALESCE(d.tasa_dolar, 0)';
+    const [ventasResumen] = await pool.query(
       `SELECT
-         COALESCE(vp.forma_pago, COALESCE(NULLIF(TRIM(v.tipo_pago), ''), 'Efectivo')) AS forma_pago,
+         COALESCE(NULLIF(TRIM(vp.forma_pago), ''), COALESCE(NULLIF(TRIM(v.tipo_pago), ''), 'Efectivo')) AS forma_pago,
          COUNT(*) AS operaciones,
          COUNT(DISTINCT v.id_venta) AS ventas,
-         COALESCE(SUM(COALESCE(vp.monto_usd, v.total_venta)), 0) AS total_usd,
-         COALESCE(SUM(COALESCE(vp.monto_bs, ${montoBsFallback})), 0) AS total_bs
+         COALESCE(SUM(COALESCE(vp.monto_usd, ${fallbackVentaUsd})), 0) AS total_usd,
+         COALESCE(SUM(COALESCE(vp.monto_bs, ${fallbackVentaBs})), 0) AS total_bs
        FROM ventas v
        LEFT JOIN venta_pagos vp ON vp.id_venta = v.id_venta
-       WHERE ${where}
-       GROUP BY forma_pago
-       ORDER BY total_usd DESC`,
-      params
+       LEFT JOIN (
+         SELECT dv.id_venta, SUM(d.monto_reembolsado) AS total_usd
+         FROM devoluciones d
+         JOIN detalleventa dv ON dv.id_detalle = d.id_detalle
+         GROUP BY dv.id_venta
+       ) reembolsos ON reembolsos.id_venta = v.id_venta
+       WHERE ${whereVentas}
+       GROUP BY forma_pago`,
+      paramsVentas
     );
-    const [detalle] = await pool.query(
+    const [devolucionesResumen] = await pool.query(
+      `SELECT
+         COALESCE(NULLIF(TRIM(d.forma_reembolso), ''), 'Reembolso sin forma registrada') AS forma_pago,
+         COUNT(*) AS operaciones,
+         0 AS ventas,
+         -COALESCE(SUM(d.monto_reembolsado), 0) AS total_usd,
+         -COALESCE(SUM(ROUND(d.monto_reembolsado * ${tasaReembolso}, 0)), 0) AS total_bs
+       FROM devoluciones d
+       JOIN detalleventa dv ON dv.id_detalle = d.id_detalle
+       JOIN ventas v ON v.id_venta = dv.id_venta
+       WHERE ${whereDevoluciones}
+       GROUP BY forma_pago`,
+      paramsDevoluciones
+    );
+
+    const rowsByForma = new Map();
+    for (const row of [...ventasResumen, ...devolucionesResumen]) {
+      const forma = String(row.forma_pago || 'Sin forma');
+      const current = rowsByForma.get(forma) || {
+        forma_pago: forma,
+        operaciones: 0,
+        ventas: 0,
+        total_usd: 0,
+        total_bs: 0
+      };
+      current.operaciones += Number(row.operaciones || 0);
+      current.ventas += Number(row.ventas || 0);
+      current.total_usd += Number(row.total_usd || 0);
+      current.total_bs += Number(row.total_bs || 0);
+      rowsByForma.set(forma, current);
+    }
+    const rows = [...rowsByForma.values()].sort((a, b) => b.total_usd - a.total_usd);
+
+    const [detalleVentas] = await pool.query(
       `SELECT vp.id_pago, v.id_venta,
-              COALESCE(vp.forma_pago, COALESCE(NULLIF(TRIM(v.tipo_pago), ''), 'Efectivo')) AS forma_pago,
-              COALESCE(vp.monto_usd, v.total_venta) AS monto_usd,
-              COALESCE(vp.monto_bs, ${montoBsFallback}) AS monto_bs,
+              COALESCE(NULLIF(TRIM(vp.forma_pago), ''), COALESCE(NULLIF(TRIM(v.tipo_pago), ''), 'Efectivo')) AS forma_pago,
+              COALESCE(vp.monto_usd, ${fallbackVentaUsd}) AS monto_usd,
+              COALESCE(vp.monto_bs, ${fallbackVentaBs}) AS monto_bs,
               COALESCE(vp.tasa, ${tasaGuardada ? 'v.tasa_dolar' : 'NULL'}) AS tasa,
               v.fecha_hora, v.total_venta
        FROM ventas v
        LEFT JOIN venta_pagos vp ON vp.id_venta = v.id_venta
-       WHERE ${where}
+       LEFT JOIN (
+         SELECT dv.id_venta, SUM(d.monto_reembolsado) AS total_usd
+         FROM devoluciones d
+         JOIN detalleventa dv ON dv.id_detalle = d.id_detalle
+         GROUP BY dv.id_venta
+       ) reembolsos ON reembolsos.id_venta = v.id_venta
+       WHERE ${whereVentas}
        ORDER BY v.fecha_hora DESC
        LIMIT 5000`,
-      params
+      paramsVentas
     );
-    const totalUsd = rows.reduce((s, r) => s + Number(r.total_usd || 0), 0);
-    const totalBs = rows.reduce((s, r) => s + Number(r.total_bs || 0), 0);
+    const [detalleDevoluciones] = await pool.query(
+      `SELECT NULL AS id_pago, v.id_venta,
+              COALESCE(NULLIF(TRIM(d.forma_reembolso), ''), 'Reembolso sin forma registrada') AS forma_pago,
+              -d.monto_reembolsado AS monto_usd,
+              -ROUND(d.monto_reembolsado * ${tasaReembolso}, 0) AS monto_bs,
+              d.tasa_dolar AS tasa, d.fecha_hora, -d.monto_reembolsado AS total_venta
+       FROM devoluciones d
+       JOIN detalleventa dv ON dv.id_detalle = d.id_detalle
+       JOIN ventas v ON v.id_venta = dv.id_venta
+       WHERE ${whereDevoluciones}
+       ORDER BY d.fecha_hora DESC
+       LIMIT 5000`,
+      paramsDevoluciones
+    );
+    const detalle = [...detalleVentas, ...detalleDevoluciones]
+      .sort((a, b) => String(b.fecha_hora).localeCompare(String(a.fecha_hora)))
+      .slice(0, 5000);
+    const totalUsd = rows.reduce((s, r) => s + r.total_usd, 0);
+    const totalBs = rows.reduce((s, r) => s + r.total_bs, 0);
     res.json({
       ok: true,
       resumen: rows,

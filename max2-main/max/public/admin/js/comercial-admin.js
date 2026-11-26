@@ -712,7 +712,7 @@ ${formato === 'detallado' && pagosDetallados ? `<div class="section"><strong>Ven
       }
 
       const ventasHtml = ventas.length
-        ? `<table class="lic-hist-table">
+        ? `<div class="lic-hist-table-wrap"><table class="lic-hist-table">
             <thead>
               <tr>
                 <th>Fecha</th>
@@ -741,16 +741,16 @@ ${formato === 'detallado' && pagosDetallados ? `<div class="section"><strong>Ven
                   <td>${fmtMoney(v.total_venta)}</td>
                   <td>${escapeHtml(v.tipo_pago || '—')}</td>
                   <td>${devCell}</td>
-                  <td><button type="button" class="btn btn-small secondary lic-hist-print-btn" data-venta-id="${Number(v.id_venta)}">Imprimir factura</button></td>
+                  <td><button type="button" class="btn btn-small secondary lic-hist-view-btn" data-venta-id="${Number(v.id_venta)}">Ver factura</button></td>
                 </tr>`;
               }).join('')}
             </tbody>
-          </table>`
+          </table></div>`
         : '<div class="lic-empty">Sin ventas en el período.</div>';
 
       const devHtml = devoluciones.length
         ? `<h4 class="lic-section-title" style="margin-top:1rem;">Detalle de devoluciones</h4>
-           <table class="lic-hist-table">
+           <div class="lic-hist-table-wrap"><table class="lic-hist-table">
              <thead>
                <tr>
                  <th>Fecha</th>
@@ -776,7 +776,7 @@ ${formato === 'detallado' && pagosDetallados ? `<div class="section"><strong>Ven
                  </tr>`;
                }).join('')}
              </tbody>
-           </table>`
+           </table></div>`
         : '';
 
       body.innerHTML = `
