@@ -2161,7 +2161,11 @@ app.post('/api/devoluciones', requiereRol('cualquiera'), async (req, res) => {
 // POST /api/compras: Registrar una compra (talla opcional)
 app.post('/api/compras', requiereRol('administrador'), async (req, res) => {
   const { id_proveedor, fecha_compra, estado_pago, total_compra, items, numero_factura, fecha_emision, monto_pagado: montoPagadoBody } = req.body;
-  if (!id_proveedor || !fecha_compra || !estado_pago || !total_compra || !Array.isArray(items) || items.length === 0) {
+  const totalCompraIngresado = Number(total_compra);
+  const montoTotal = Number.isFinite(totalCompraIngresado)
+    ? Math.round(totalCompraIngresado * 100) / 100
+    : NaN;
+  if (!id_proveedor || !fecha_compra || !estado_pago || !Number.isFinite(montoTotal) || montoTotal <= 0 || !Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ ok: false, error: 'Datos incompletos para registrar la compra.' });
   }
   let conn;
@@ -2169,7 +2173,6 @@ app.post('/api/compras', requiereRol('administrador'), async (req, res) => {
     conn = await pool.getConnection();
     await conn.beginTransaction();
 
-    const montoTotal = Number(total_compra) || 0;
     const estadoNorm = String(estado_pago || '').toUpperCase();
     let montoPagado = Number(montoPagadoBody);
     if (!Number.isFinite(montoPagado) || montoPagado < 0) montoPagado = 0;
@@ -2204,18 +2207,39 @@ app.post('/api/compras', requiereRol('administrador'), async (req, res) => {
     const id_compra = compraRes.insertId;
 
     // 2. Insertar items en detallecompra (talla opcional)
+    const hasPrecioCosto = await columnExists(conn, 'productos', 'precio_costo');
     for (const item of items) {
-      const { idProducto, idTalla, cantidad, costo } = item;
-      if (!idProducto || !cantidad || !costo) {
+      const { idProducto, idTalla, cantidad } = item;
+      const cantidadItem = Number(cantidad);
+      if (!idProducto || !Number.isFinite(cantidadItem) || cantidadItem <= 0) {
         await conn.rollback();
         conn.release();
-        return res.status(400).json({ ok: false, error: 'Cada item debe tener producto, cantidad y costo.' });
+        return res.status(400).json({ ok: false, error: 'Cada item debe tener un producto y una cantidad válida.' });
+      }
+
+      let costoReferencia = 0;
+      if (hasPrecioCosto) {
+        const [productoRows] = await conn.query(
+          'SELECT precio_costo FROM productos WHERE id_producto = ? LIMIT 1',
+          [idProducto]
+        );
+        if (!productoRows.length) {
+          await conn.rollback();
+          conn.release();
+          return res.status(400).json({ ok: false, error: 'Uno de los productos de la compra no existe.' });
+        }
+        if (productoRows[0].precio_costo != null) {
+          costoReferencia = Number(productoRows[0].precio_costo);
+          if (!Number.isFinite(costoReferencia) || costoReferencia < 0) {
+            throw new Error(`Costo de referencia inválido para el producto ${idProducto}.`);
+          }
+        }
       }
 
       // Insertar detalle de compra SIN campo id_talla (la tabla detallecompra ya no debe contener id_talla)
       await conn.query(
         'INSERT INTO detallecompra (id_compra, id_producto, cantidad, costo_unitario) VALUES (?, ?, ?, ?)',
-        [id_compra, idProducto, cantidad, costo]
+        [id_compra, idProducto, cantidadItem, costoReferencia]
       );
 
       // Actualizar inventario: si el item especifica idTalla actualizamos inventario por talla,
@@ -2224,15 +2248,15 @@ app.post('/api/compras', requiereRol('administrador'), async (req, res) => {
         // Si existe registro, sumar; si no, crear
         const [invRows] = await conn.query('SELECT cantidad FROM inventario WHERE id_producto = ? AND id_talla = ? LIMIT 1', [idProducto, idTalla]);
         if (invRows.length > 0) {
-          await conn.query('UPDATE inventario SET cantidad = cantidad + ? WHERE id_producto = ? AND id_talla = ?', [cantidad, idProducto, idTalla]);
+          await conn.query('UPDATE inventario SET cantidad = cantidad + ? WHERE id_producto = ? AND id_talla = ?', [cantidadItem, idProducto, idTalla]);
         } else {
-          await conn.query('INSERT INTO inventario (id_producto, id_talla, cantidad) VALUES (?, ?, ?)', [idProducto, idTalla, cantidad]);
+          await conn.query('INSERT INTO inventario (id_producto, id_talla, cantidad) VALUES (?, ?, ?)', [idProducto, idTalla, cantidadItem]);
         }
         // También ajustar inventario total si existe la columna
-        await conn.query('UPDATE productos SET inventario = inventario + ? WHERE id_producto = ?', [cantidad, idProducto]);
+        await conn.query('UPDATE productos SET inventario = inventario + ? WHERE id_producto = ?', [cantidadItem, idProducto]);
       } else {
         // Sumar a inventario total del producto (columna inventario)
-        await conn.query('UPDATE productos SET inventario = inventario + ? WHERE id_producto = ?', [cantidad, idProducto]);
+        await conn.query('UPDATE productos SET inventario = inventario + ? WHERE id_producto = ?', [cantidadItem, idProducto]);
       }
     }
 
@@ -3337,6 +3361,7 @@ app.get('/api/admin/productos', requiereRol('administrador'), async (req, res) =
   const hasUnidad = await columnExists(pool, 'productos', 'unidad_medida');
   const hasUsaTallas = await columnExists(pool, 'productos', 'usa_tallas');
   const hasEmpaque = await columnExists(pool, 'productos', 'unidades_por_empaque');
+  const hasPrecioCosto = await columnExists(pool, 'productos', 'precio_costo');
   const extra = [
     hasImg ? ', p.ruta_imagen' : '',
     hasBarcode ? ', p.codigo_barras' : '',
@@ -3346,7 +3371,7 @@ app.get('/api/admin/productos', requiereRol('administrador'), async (req, res) =
     hasUsaTallas ? ', p.usa_tallas' : ''
   ].join('');
   let query = `SELECT p.id_producto, p.nombre, p.marca, p.inventario, p.precio_venta, p.id_categoria${extra},
-    COALESCE((SELECT AVG(dc.costo_unitario) FROM detallecompra dc WHERE dc.id_producto = p.id_producto), 0) AS costo_promedio
+    COALESCE(NULLIF((SELECT AVG(dc.costo_unitario) FROM detallecompra dc WHERE dc.id_producto = p.id_producto AND dc.costo_unitario > 0), 0), ${hasPrecioCosto ? 'p.precio_costo' : 'NULL'}, 0) AS costo_promedio
     FROM productos p
     WHERE NOT (p.nombre = 'Producto eliminado' AND p.marca = '-')`;
     let params = [];
@@ -5051,7 +5076,7 @@ app.get('/api/contabilidad/libro-proveedor/:id', requiereRol('administrador'), a
   }
 });
 
-/** Costo unitario por producto según capas de compra (FIFO) para las unidades vendidas. */
+/** Costo unitario basado en compras históricas; usa el Control de precios si no hay capas de compra. */
 async function buildFifoUnitCostFn(pool) {
   const [compras] = await pool.query(
     `SELECT id_producto, cantidad, costo_unitario
@@ -5059,6 +5084,10 @@ async function buildFifoUnitCostFn(pool) {
      WHERE costo_unitario > 0
      ORDER BY id_producto ASC, id_detalle ASC`
   );
+  const hasPrecioCosto = await columnExists(pool, 'productos', 'precio_costo');
+  const [priceRows] = hasPrecioCosto
+    ? await pool.query('SELECT id_producto, precio_costo FROM productos WHERE precio_costo IS NOT NULL')
+    : [[]];
   const [invRows] = await pool.query(
     `SELECT id_producto,
             SUM(cantidad * costo_promedio) / NULLIF(SUM(cantidad), 0) AS costo
@@ -5074,12 +5103,17 @@ async function buildFifoUnitCostFn(pool) {
   }
   const invMap = new Map();
   for (const r of invRows) invMap.set(Number(r.id_producto), Number(r.costo) || 0);
+  const priceMap = new Map();
+  for (const r of priceRows) priceMap.set(Number(r.id_producto), Number(r.precio_costo) || 0);
 
   return function unitCostFifo(idProducto, unidadesVendidas) {
     const id = Number(idProducto);
     const sold = Number(unidadesVendidas) || 0;
     const L = layers.get(id);
-    if (!L || !L.length) return invMap.get(id) || 0;
+    if (!L || !L.length) {
+      if (invMap.has(id)) return invMap.get(id);
+      return priceMap.get(id) || 0;
+    }
     if (sold <= 0) {
       let tq = 0;
       let tc = 0;
@@ -5293,6 +5327,7 @@ app.get('/api/reportes/compras-periodo', requiereRol('administrador'), async (re
         };
         grupos[prov].compras.push(compra);
         comprasCount++;
+        totalGeneral += Number(row.total_compra || 0);
       }
       
       // Agregar línea si existe (product existe)
@@ -5305,7 +5340,6 @@ app.get('/api/reportes/compras-periodo', requiereRol('administrador'), async (re
           costo_unitario: row.costo_unitario,
           total_linea: row.total_linea
         });
-        totalGeneral += Number(row.total_linea || 0);
       }
     });
     
@@ -6014,7 +6048,7 @@ app.get('/api/reportes/tipos-pago', requiereRol('administrador'), async (req, re
 });
 
 // ==================== REPORTE DE GANANCIAS ====================
-// Reporte de Ganancias: Ingresos totales - Costos totales en un período
+// Reporte de Ganancias: ingresos por ventas menos costo de productos vendidos.
 app.get('/api/reportes/ganancias', requiereRol('administrador'), async (req, res) => {
   try {
     // Obtener parámetros de fecha (opcional)
@@ -6047,21 +6081,56 @@ app.get('/api/reportes/ganancias', requiereRol('administrador'), async (req, res
     const totalIngresos = Number(ingresosRows[0]?.total_ingresos || 0);
     const totalVentas = Number(ingresosRows[0]?.total_ventas || 0);
     
-    // Calcular costos totales (compras)
-    const [costosRows] = await pool.query(
+    // Los gastos de compras se muestran aparte; la utilidad descuenta el costo de
+    // los productos vendidos usando el costo histórico de sus compras.
+    const [comprasRows] = await pool.query(
       `SELECT 
-        COALESCE(SUM(total_compra), 0) AS total_costos,
+        COALESCE(SUM(total_compra), 0) AS total_gastos_compras,
         COUNT(*) AS total_compras
       FROM compras
       WHERE DATE(fecha_compra) >= ? AND DATE(fecha_compra) < ?`,
       [fechaInicio, fechaFin]
     );
-    const totalCostos = Number(costosRows[0]?.total_costos || 0);
-    const totalCompras = Number(costosRows[0]?.total_compras || 0);
-    
+    const totalGastosCompras = Number(comprasRows[0]?.total_gastos_compras || 0);
+    const totalCompras = Number(comprasRows[0]?.total_compras || 0);
+    const unitCostFifo = await buildFifoUnitCostFn(pool);
+    const [costosVentasRows] = await pool.query(
+      `SELECT DATE(v.fecha_hora) AS fecha, dv.id_producto, SUM(dv.cantidad) AS unidades
+       FROM ventas v
+       JOIN detalleventa dv ON dv.id_venta = v.id_venta
+       WHERE DATE(v.fecha_hora) >= ? AND DATE(v.fecha_hora) < ?
+       GROUP BY DATE(v.fecha_hora), dv.id_producto`,
+      [fechaInicio, fechaFin]
+    );
+    const unidadesPorProducto = new Map();
+    const toDateKey = (fecha) => {
+      if (fecha instanceof Date) return fecha.toISOString().slice(0, 10);
+      return String(fecha || '').slice(0, 10);
+    };
+    for (const row of costosVentasRows) {
+      const idProducto = Number(row.id_producto);
+      const unidades = Number(row.unidades || 0);
+      unidadesPorProducto.set(idProducto, (unidadesPorProducto.get(idProducto) || 0) + unidades);
+    }
+    const costoUnitarioPeriodo = new Map();
+    let totalCostos = 0;
+    for (const [idProducto, unidades] of unidadesPorProducto) {
+      const costoUnitario = unitCostFifo(idProducto, unidades);
+      costoUnitarioPeriodo.set(idProducto, costoUnitario);
+      totalCostos += unidades * costoUnitario;
+    }
+    const costosPorDia = new Map();
+    for (const row of costosVentasRows) {
+      const fecha = toDateKey(row.fecha);
+      const idProducto = Number(row.id_producto);
+      const unidades = Number(row.unidades || 0);
+      const costo = unidades * (costoUnitarioPeriodo.get(idProducto) || 0);
+      costosPorDia.set(fecha, (costosPorDia.get(fecha) || 0) + costo);
+    }
+
     // Calcular ganancia neta
-    const gananciaNeta = totalIngresos - totalCostos;
-    const margenGanancia = totalIngresos > 0 ? ((gananciaNeta / totalIngresos) * 100) : 0;
+    const gananciaBruta = totalIngresos - totalCostos;
+    const margenGanancia = totalIngresos > 0 ? ((gananciaBruta / totalIngresos) * 100) : 0;
     
     // Obtener desglose por día
     const [ingresosPorDia] = await pool.query(
@@ -6076,10 +6145,10 @@ app.get('/api/reportes/ganancias', requiereRol('administrador'), async (req, res
       [fechaInicio, fechaFin]
     );
     
-    const [costosPorDia] = await pool.query(
+    const [gastosComprasPorDia] = await pool.query(
       `SELECT 
         DATE(fecha_compra) AS fecha,
-        COALESCE(SUM(total_compra), 0) AS costos_dia,
+        COALESCE(SUM(total_compra), 0) AS gastos_compras_dia,
         COUNT(*) AS compras_dia
       FROM compras
       WHERE DATE(fecha_compra) >= ? AND DATE(fecha_compra) < ?
@@ -6105,36 +6174,43 @@ app.get('/api/reportes/ganancias', requiereRol('administrador'), async (req, res
         fecha: fechaStr,
         ingresos: Number(row.ingresos_dia || 0),
         costos: 0,
+        gastos_compras: 0,
         ganancia: 0,
         ventas: Number(row.ventas_dia || 0),
         compras: 0
       };
     });
     
-    costosPorDia.forEach(row => {
-      // Manejar diferentes formatos de fecha (Date object o string)
-      let fechaStr;
-      if (row.fecha instanceof Date) {
-        fechaStr = row.fecha.toISOString().split('T')[0];
-      } else if (typeof row.fecha === 'string') {
-        fechaStr = row.fecha.split('T')[0];
-      } else {
-        fechaStr = String(row.fecha);
-      }
-      
+    for (const [fechaStr, costos] of costosPorDia) {
       if (!diasMap[fechaStr]) {
         diasMap[fechaStr] = {
           fecha: fechaStr,
           ingresos: 0,
           costos: 0,
+          gastos_compras: 0,
           ganancia: 0,
           ventas: 0,
           compras: 0
         };
       }
-      diasMap[fechaStr].costos = Number(row.costos_dia || 0);
+      diasMap[fechaStr].costos = Number(costos || 0);
+    }
+
+    gastosComprasPorDia.forEach(row => {
+      const fechaStr = toDateKey(row.fecha);
+      if (!diasMap[fechaStr]) {
+        diasMap[fechaStr] = {
+          fecha: fechaStr,
+          ingresos: 0,
+          costos: 0,
+          gastos_compras: 0,
+          ganancia: 0,
+          ventas: 0,
+          compras: 0
+        };
+      }
+      diasMap[fechaStr].gastos_compras = Number(row.gastos_compras_dia || 0);
       diasMap[fechaStr].compras = Number(row.compras_dia || 0);
-      diasMap[fechaStr].ganancia = diasMap[fechaStr].ingresos - diasMap[fechaStr].costos;
     });
     
     // Convertir a array y calcular ganancias
@@ -6151,8 +6227,10 @@ app.get('/api/reportes/ganancias', requiereRol('administrador'), async (req, res
       },
       resumen: {
         total_ingresos: totalIngresos,
-        total_costos: totalCostos,
-        ganancia_neta: gananciaNeta,
+        total_costos: Number(totalCostos.toFixed(2)),
+        total_gastos_compras: totalGastosCompras,
+        ganancia_bruta: Number(gananciaBruta.toFixed(2)),
+        ganancia_neta: Number(gananciaBruta.toFixed(2)),
         margen_ganancia: margenGanancia,
         total_ventas: totalVentas,
         total_compras: totalCompras

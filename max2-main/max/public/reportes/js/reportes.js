@@ -751,8 +751,8 @@ window.cargarReporteGanancias = async function cargarReporteGanancias() {
         }
 
         const { resumen, desglose_por_dia, periodo } = data;
-        const gananciaNeta = parseFloat(resumen.ganancia_neta || 0);
-        const colorGanancia = gananciaNeta >= 0 ? '#10b981' : '#dc2626';
+        const gananciaBruta = parseFloat(resumen.ganancia_bruta != null ? resumen.ganancia_bruta : (resumen.ganancia_neta || 0));
+        const colorGanancia = gananciaBruta >= 0 ? '#10b981' : '#dc2626';
         
         let html = `<div id="tabla-ganancias-export" style="padding:20px;background:white;border-radius:8px;">
             <h3 style="text-align:center;margin-bottom:10px;color:#333;font-size:1.3em;">📈 Reporte de Ganancias</h3>
@@ -768,13 +768,18 @@ window.cargarReporteGanancias = async function cargarReporteGanancias() {
                     <div style="font-size:0.75em;color:#999;margin-top:5px;">${resumen.total_ventas || 0} ventas</div>
                 </div>
                 <div style="background:#fef2f2;padding:15px;border-radius:8px;border-left:4px solid #dc2626;">
-                    <div style="font-size:0.85em;color:#666;margin-bottom:5px;">Total Costos</div>
+                    <div style="font-size:0.85em;color:#666;margin-bottom:5px;">Costo de productos vendidos</div>
                     <div style="font-size:1.5em;font-weight:bold;color:#dc2626;">$${parseFloat(resumen.total_costos || 0).toFixed(2)}</div>
+                    <div style="font-size:0.75em;color:#999;margin-top:5px;">Según el costo histórico de los productos</div>
+                </div>
+                <div style="background:#fff7ed;padding:15px;border-radius:8px;border-left:4px solid #f97316;">
+                    <div style="font-size:0.85em;color:#666;margin-bottom:5px;">Gastos en compras</div>
+                    <div style="font-size:1.5em;font-weight:bold;color:#c2410c;">$${parseFloat(resumen.total_gastos_compras || 0).toFixed(2)}</div>
                     <div style="font-size:0.75em;color:#999;margin-top:5px;">${resumen.total_compras || 0} compras</div>
                 </div>
-                <div style="background:${gananciaNeta >= 0 ? '#f0fdf4' : '#fef2f2'};padding:15px;border-radius:8px;border-left:4px solid ${colorGanancia};">
-                    <div style="font-size:0.85em;color:#666;margin-bottom:5px;">Ganancia Neta</div>
-                    <div style="font-size:1.5em;font-weight:bold;color:${colorGanancia};">$${gananciaNeta.toFixed(2)}</div>
+                <div style="background:${gananciaBruta >= 0 ? '#f0fdf4' : '#fef2f2'};padding:15px;border-radius:8px;border-left:4px solid ${colorGanancia};">
+                    <div style="font-size:0.85em;color:#666;margin-bottom:5px;">Ganancia bruta</div>
+                    <div style="font-size:1.5em;font-weight:bold;color:${colorGanancia};">$${gananciaBruta.toFixed(2)}</div>
                     <div style="font-size:0.75em;color:#999;margin-top:5px;">Margen: ${parseFloat(resumen.margen_ganancia || 0).toFixed(1)}%</div>
                 </div>
             </div>
@@ -786,8 +791,9 @@ window.cargarReporteGanancias = async function cargarReporteGanancias() {
                     <tr style="background:#f59e0b;color:white;">
                         <th style="padding:12px;text-align:left;border:1px solid #d97706;">Fecha</th>
                         <th style="padding:12px;text-align:right;border:1px solid #d97706;">Ingresos</th>
-                        <th style="padding:12px;text-align:right;border:1px solid #d97706;">Costos</th>
+                        <th style="padding:12px;text-align:right;border:1px solid #d97706;">Costo vendido</th>
                         <th style="padding:12px;text-align:right;border:1px solid #d97706;">Ganancia</th>
+                        <th style="padding:12px;text-align:right;border:1px solid #d97706;">Gastos compras</th>
                         <th style="padding:12px;text-align:center;border:1px solid #d97706;">Ventas</th>
                         <th style="padding:12px;text-align:center;border:1px solid #d97706;">Compras</th>
                     </tr>
@@ -803,6 +809,7 @@ window.cargarReporteGanancias = async function cargarReporteGanancias() {
                 <td style="padding:12px;text-align:right;border:1px solid #fde68a;font-weight:bold;">$${parseFloat(dia.ingresos || 0).toFixed(2)}</td>
                 <td style="padding:12px;text-align:right;border:1px solid #fde68a;">$${parseFloat(dia.costos || 0).toFixed(2)}</td>
                 <td style="padding:12px;text-align:right;border:1px solid #fde68a;font-weight:bold;color:${colorGan};">$${ganancia.toFixed(2)}</td>
+                <td style="padding:12px;text-align:right;border:1px solid #fde68a;">$${parseFloat(dia.gastos_compras || 0).toFixed(2)}</td>
                 <td style="padding:12px;text-align:center;border:1px solid #fde68a;">${dia.ventas || 0}</td>
                 <td style="padding:12px;text-align:center;border:1px solid #fde68a;">${dia.compras || 0}</td>
             </tr>`;
@@ -810,7 +817,7 @@ window.cargarReporteGanancias = async function cargarReporteGanancias() {
 
         html += `</tbody></table>
             <div style="border-top:2px solid #fde68a;padding-top:15px;text-align:right;">
-                <p style="margin:0;color:#666;font-size:0.9em;"><strong>Ganancia Total:</strong> <span style="color:${colorGanancia};font-weight:bold;font-size:1.1em;">$${gananciaNeta.toFixed(2)}</span></p>
+                <p style="margin:0;color:#666;font-size:0.9em;"><strong>Ganancia bruta total:</strong> <span style="color:${colorGanancia};font-weight:bold;font-size:1.1em;">$${gananciaBruta.toFixed(2)}</span></p>
                 <p style="margin:5px 0 0 0;color:#999;font-size:0.8em;">Margen de ganancia: ${parseFloat(resumen.margen_ganancia || 0).toFixed(2)}%</p>
             </div>
         </div>`;

@@ -355,19 +355,22 @@
             <td class="r">$${money(d.ingresos)}</td>
             <td class="r">$${money(d.costos)}</td>
             <td class="r">$${money(d.ganancia)}</td>
+            <td class="r">$${money(d.gastos_compras)}</td>
             <td class="r">${qty(d.ventas || 0)}</td>
+            <td class="r">${qty(d.compras || 0)}</td>
           </tr>`
         );
         show(`
           <p class="rpt-period">Periodo: ${periodo.inicio || '—'} → ${periodo.fin || '—'}</p>
           <div class="rpt-kpis">
             <div class="rpt-kpi"><span>Ingresos</span><strong>$${money(g.total_ingresos)}</strong></div>
-            <div class="rpt-kpi"><span>Costos (compras)</span><strong>$${money(g.total_costos)}</strong></div>
-            <div class="rpt-kpi"><span>Ganancia neta</span><strong>$${money(g.ganancia_neta)}</strong></div>
+            <div class="rpt-kpi"><span>Costo de productos vendidos</span><strong>$${money(g.total_costos)}</strong></div>
+            <div class="rpt-kpi"><span>Gastos en compras</span><strong>$${money(g.total_gastos_compras)}</strong></div>
+            <div class="rpt-kpi"><span>Ganancia bruta</span><strong>$${money(g.ganancia_bruta != null ? g.ganancia_bruta : g.ganancia_neta)}</strong></div>
             <div class="rpt-kpi"><span>Margen</span><strong>${money(g.margen_ganancia)}%</strong></div>
           </div>
           <h4 class="rpt-subtitle">Desglose diario</h4>
-          ${tableHtml(['Fecha', 'Ingresos', 'Costos', 'Ganancia', 'Nº ventas'], dayRows)}`);
+          ${tableHtml(['Fecha', 'Ingresos', 'Costo vendido', 'Ganancia', 'Gastos compras', 'Nº ventas', 'Nº compras'], dayRows)}`);
         return;
       }
 

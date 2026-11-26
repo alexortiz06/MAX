@@ -1699,6 +1699,11 @@
                                         Debe ser mayor a 0 y menor que el total de la compra.
                                     </small>
                                 </div>
+                                <div class="admin-field">
+                                    <label>Total gastado en la compra ($)</label>
+                                    <input type="number" id="compraTotalGastado" class="input" step="0.01" min="0.01" required placeholder="Ej: 150.00">
+                                    <small>El costo de referencia para ganancias se guarda desde el Control de precios.</small>
+                                </div>
 
                                 <p class="admin-subgroup-title">Productos de la compra</p>
                                 <div class="admin-field admin-field-wide">
@@ -1721,10 +1726,6 @@
                                 <div class="admin-field">
                                     <label>Cantidad</label>
                                     <input type="number" id="compraCantidad" placeholder="Cantidad" class="input" min="1">
-                                </div>
-                                <div class="admin-field">
-                                    <label>Costo unitario</label>
-                                    <input type="number" id="compraCosto" placeholder="Costo Unitario" class="input" step="0.01" min="0">
                                 </div>
                                 <div class="admin-field">
                                     <label>&nbsp;</label>

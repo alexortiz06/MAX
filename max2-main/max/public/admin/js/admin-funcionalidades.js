@@ -54,6 +54,7 @@ document.addEventListener('DOMContentLoaded', function() {
         document.getElementById('btnAgregarItemCompra')?.addEventListener('click', agregarItemCompra);
         document.getElementById('form-compra')?.addEventListener('submit', registrarCompra);
         document.getElementById('compraEstadoPago')?.addEventListener('change', toggleCompraEstadoPago);
+        document.getElementById('compraTotalGastado')?.addEventListener('input', calcularTotalCompra);
         toggleCompraEstadoPago();
     }
 
@@ -258,20 +259,16 @@ function agregarItemCompra() {
     const idTalla = selectTalla ? selectTalla.value : '';
     const nombreTalla = selectTalla && selectTalla.selectedIndex > 0 ? selectTalla.options[selectTalla.selectedIndex].textContent.split(' ')[0] : '';
     const cantidad = parseInt(document.getElementById('compraCantidad').value);
-    const costo = parseFloat(document.getElementById('compraCosto').value);
 
-    // Solo validar producto, cantidad y costo (talla es opcional)
-    if (!idProducto || !cantidad || !costo) {
-        alert('Completa todos los campos obligatorios (producto, cantidad y costo)');
+    if (!idProducto || !cantidad || cantidad <= 0) {
+        alert('Selecciona un producto e indica una cantidad válida');
         return;
     }
 
-    itemsCompra.push({ idProducto, idTalla: idTalla || null, nombreTalla, cantidad, costo });
+    itemsCompra.push({ idProducto, idTalla: idTalla || null, nombreTalla, cantidad });
     renderItemsCompra();
     calcularTotalCompra();
-    // Limpiar campos
     document.getElementById('compraCantidad').value = '';
-    document.getElementById('compraCosto').value = '';
 }
 
 function renderItemsCompra() {
@@ -285,7 +282,7 @@ function renderItemsCompra() {
         const tallaTxt = item.idTalla && item.idTalla !== 'null' && item.idTalla !== '' ? `- Talla ${item.nombreTalla || item.idTalla}` : '- Sin talla';
         return `
         <div class="item">
-            <span>Producto ${item.idProducto} ${tallaTxt} - ${item.cantidad} unidades - $${item.costo.toFixed(2)} c/u</span>
+            <span>Producto ${item.idProducto} ${tallaTxt} - ${item.cantidad} unidades</span>
             <button class="btn btn-small secondary" onclick="eliminarItemCompra(${idx})">Eliminar</button>
         </div>
         `;
@@ -299,11 +296,15 @@ window.eliminarItemCompra = function(index) {
 };
 
 function calcularTotalCompra() {
-    const total = itemsCompra.reduce((sum, item) => sum + (item.cantidad * item.costo), 0);
+    const totalInput = document.getElementById('compraTotalGastado');
+    const totalIngresado = Number(totalInput && totalInput.value);
+    const total = Number.isFinite(totalIngresado) && totalIngresado > 0 ? totalIngresado : 0;
     document.getElementById('compraTotal').textContent = total.toFixed(2);
     const hint = document.getElementById('compraMontoParcialHint');
     if (hint && total > 0) {
         hint.textContent = `Debe ser mayor a $0 y menor que el total ($${total.toFixed(2)}). Quedará debiendo el resto.`;
+    } else if (hint) {
+        hint.textContent = 'Indica el total gastado para validar el abono parcial.';
     }
 }
 
@@ -332,11 +333,16 @@ async function registrarCompra(e) {
         const proveedor = document.getElementById('compraProveedor').value;
         const fecha = document.getElementById('compraFecha').value;
         const estadoPago = document.getElementById('compraEstadoPago').value;
-        const total = parseFloat(document.getElementById('compraTotal').textContent);
+        const total = Math.round(Number(document.getElementById('compraTotalGastado').value) * 100) / 100;
         const numeroFactura = (document.getElementById('compraNumeroFactura') || {}).value || '';
         const fechaEmision = (document.getElementById('compraFechaEmision') || {}).value || '';
         const montoParcialRaw = (document.getElementById('compraMontoPagado') || {}).value;
         const montoParcial = Number(montoParcialRaw);
+
+        if (!Number.isFinite(total) || total <= 0) {
+            alert('Indica un total gastado válido, mayor a $0.');
+            return;
+        }
 
         if (String(estadoPago).toLowerCase() === 'parcial') {
             if (!Number.isFinite(montoParcial) || montoParcial <= 0) {
@@ -429,8 +435,7 @@ async function cargarCompras(busqueda = '') {
                 ? compra.detalles.map(d => {
                     const nombre = (d && d.nombre_producto) ? d.nombre_producto : ('Producto #' + d.id_producto);
                     const label = (String(nombre).toLowerCase() === 'producto eliminado') ? 'Producto eliminado' : `${d.marca || ''} ${nombre}`;
-                    const costo = parseFloat(d.costo_unitario || 0);
-                    return `<div style="margin-left:20px;font-size:0.9em;color:#666;">- ${label} (${d.cantidad} unidades x $${costo.toFixed(2)}) = $${(Number(d.cantidad||0) * costo).toFixed(2)}</div>`;
+                    return `<div style="margin-left:20px;font-size:0.9em;color:#666;">- ${label} (${d.cantidad} unidades)</div>`;
                   }).join('')
                 : '<div style="margin-left:20px;font-size:0.9em;color:#999;">Sin detalles</div>';
 
