@@ -4355,6 +4355,95 @@ app.post('/api/ventas/registrar', requiereRol('cualquiera'), async (req, res) =>
 });
 
 
+let controlPreciosSchemaPromise = null;
+function ensureControlPreciosSchema() {
+  if (!controlPreciosSchemaPromise) {
+    controlPreciosSchemaPromise = (async () => {
+      if (!(await columnExists(pool, 'productos', 'precio_costo'))) {
+        await pool.query('ALTER TABLE productos ADD COLUMN precio_costo DECIMAL(10,2) NULL DEFAULT NULL AFTER descripcion');
+      }
+      if (!(await columnExists(pool, 'productos', 'porcentaje_ganancia'))) {
+        await pool.query('ALTER TABLE productos ADD COLUMN porcentaje_ganancia DECIMAL(7,3) NULL DEFAULT NULL AFTER precio_costo');
+      }
+    })().catch((error) => {
+      controlPreciosSchemaPromise = null;
+      throw error;
+    });
+  }
+  return controlPreciosSchemaPromise;
+}
+
+app.get('/api/control-precios', requiereRol('administrador'), async (req, res) => {
+  try {
+    await ensureControlPreciosSchema();
+    const [categorias] = await pool.query(
+      'SELECT id_categoria, nombre FROM categorias ORDER BY nombre'
+    );
+    const [productos] = await pool.query(
+      `SELECT p.id_producto, p.nombre, p.marca, p.id_categoria, p.precio_costo,
+              p.porcentaje_ganancia, p.precio_venta
+       FROM productos p
+       WHERE NOT (p.nombre = 'Producto eliminado' AND p.marca = '-')
+       ORDER BY p.id_categoria, p.nombre`
+    );
+    return res.json({ ok: true, categorias, productos });
+  } catch (e) {
+    console.error('Error cargando control de precios:', e.message || e);
+    return res.status(500).json({ ok: false, error: 'No se pudo cargar el control de precios.' });
+  }
+});
+
+app.put('/api/control-precios/:id', requiereRol('administrador'), async (req, res) => {
+  const id = Number(req.params.id);
+  const costInput = req.body && req.body.precio_costo;
+  const profitInput = req.body && req.body.porcentaje_ganancia;
+  const cost = Number(costInput);
+  const profitPct = Number(profitInput);
+  if (!Number.isSafeInteger(id) || id < 1 ||
+      costInput == null || String(costInput).trim() === '' ||
+      profitInput == null || String(profitInput).trim() === '' ||
+      !Number.isFinite(cost) || cost < 0 || cost > 99999999.99 ||
+      !Number.isFinite(profitPct) || profitPct < 0 || profitPct > 9999.999) {
+    return res.status(400).json({ ok: false, error: 'Ingresa un costo y un porcentaje válidos.' });
+  }
+
+  const precioCosto = Math.round((cost + Number.EPSILON) * 100) / 100;
+  const porcentajeGanancia = Math.round((profitPct + Number.EPSILON) * 1000) / 1000;
+  const precioVenta = Math.round((precioCosto * (1 + porcentajeGanancia / 100) + Number.EPSILON) * 100) / 100;
+  if (!Number.isFinite(precioVenta) || precioVenta > 99999999.99) {
+    return res.status(400).json({ ok: false, error: 'El precio calculado supera el máximo permitido.' });
+  }
+
+  try {
+    await ensureControlPreciosSchema();
+    const [existing] = await pool.query(
+      'SELECT id_producto FROM productos WHERE id_producto = ? LIMIT 1',
+      [id]
+    );
+    if (!existing.length) {
+      return res.status(404).json({ ok: false, error: 'No se encontró el producto.' });
+    }
+    await pool.query(
+      `UPDATE productos
+       SET precio_costo = ?, porcentaje_ganancia = ?, precio_venta = ?
+       WHERE id_producto = ?`,
+      [precioCosto, porcentajeGanancia, precioVenta, id]
+    );
+    return res.json({
+      ok: true,
+      producto: {
+        id_producto: id,
+        precio_costo: precioCosto,
+        porcentaje_ganancia: porcentajeGanancia,
+        precio_venta: precioVenta
+      }
+    });
+  } catch (e) {
+    console.error('Error guardando control de precios:', e.message || e);
+    return res.status(500).json({ ok: false, error: 'No se pudo guardar el precio del producto.' });
+  }
+});
+
 // ---------------- Rutas públicas para Productos (CAJA y front) ----------------
 // Listado de productos (para Caja) -> incluye tallas y cantidades
 app.get('/api/productos', requiereRol('cualquiera'), async (req, res) => {

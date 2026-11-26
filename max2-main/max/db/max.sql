@@ -319,6 +319,7 @@ CREATE TABLE `productos` (
   `marca` varchar(100) NOT NULL,
   `descripcion` text DEFAULT NULL,
   `precio_costo` decimal(10,2) DEFAULT NULL,
+  `porcentaje_ganancia` decimal(7,3) DEFAULT NULL,
   `precio_venta` decimal(10,2) NOT NULL,
   `inventario` decimal(12,6) NOT NULL DEFAULT 0.000000,
   `stock_minimo` decimal(12,6) NOT NULL DEFAULT 0.000000,

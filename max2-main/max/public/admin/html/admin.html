@@ -32,7 +32,7 @@
         if (!isReportsTab && typeof setReportesFlyoutOpen === 'function') setReportesFlyoutOpen(false);
 
         // Ocultar todos los paneles
-        const panels = ['dashboardPanel', 'inventarioPanel', 'comprasPanel', 'ventasPanel', 'clientesPanel', 
+        const panels = ['dashboardPanel', 'inventarioPanel', 'controlPreciosPanel', 'comprasPanel', 'ventasPanel', 'clientesPanel',
                        'catalogoPanel', 'promocionesPanel', 'contabilidadPanel', 'cuentas_pagarPanel', 
                        'cajaPanel', 'reportesPanel', 'reporte-comprasPanel', 'reporte-utilidadPanel', 'reporte-gananciasPanel', 'impuestosPanel', 'licenciasPanel'];
         const sidebarLinks = document.querySelectorAll('.sidebar-menu-link');
@@ -48,6 +48,7 @@
         const panelMap = {
             'dashboard': ['dashboardPanel', 'dashboard'],
             'inventario': ['inventarioPanel', 'inventario'],
+            'control-precios': ['controlPreciosPanel', 'control-precios'],
             'compras': ['comprasPanel', 'compras'],
             'ventas': ['ventasPanel', 'ventas'],
             'clientes': ['clientesPanel', 'clientes'],
@@ -112,6 +113,11 @@
                 setTimeout(() => {
                     if (typeof window.cargarProductos === 'function') window.cargarProductos();
                     else if (typeof cargarProductos === 'function') cargarProductos();
+                }, 80);
+            }
+            if (tab === 'control-precios') {
+                setTimeout(() => {
+                    if (typeof window.cargarControlPreciosAdmin === 'function') window.cargarControlPreciosAdmin();
                 }, 80);
             }
             // Cargar gestión de compras
@@ -696,6 +702,12 @@
                             <a href="#" class="sidebar-menu-link" onclick="switchTab('inventario'); return false;">
                                 <span class="sidebar-menu-icon">📦</span>
                                 <span>Productos</span>
+                            </a>
+                        </li>
+                        <li class="sidebar-menu-item">
+                            <a href="#" class="sidebar-menu-link" onclick="switchTab('control-precios'); return false;">
+                                <span class="sidebar-menu-icon">💲</span>
+                                <span>Control de precios</span>
                             </a>
                         </li>
                         <li class="sidebar-menu-item">
@@ -1475,6 +1487,25 @@
                 </div>
             </div>
 
+            <div id="controlPreciosPanel" class="panel tabContent" style="display:none;">
+                <div class="admin-page-head">
+                    <div>
+                        <h3>Control de precios y ganancias</h3>
+                        <p class="admin-page-sub">Edita el costo inicial y el porcentaje de ganancia. El precio de venta del producto se actualizará automáticamente.</p>
+                    </div>
+                    <button type="button" class="btn secondary" id="btnActualizarControlPrecios">Actualizar</button>
+                </div>
+                <div class="price-control-summary">
+                    <span id="controlPreciosTasa">Cargando tasa del sistema…</span>
+                    <span>Los montos en bolívares usan el redondeo entero de MAX.</span>
+                </div>
+                <div id="controlPreciosEstado" class="price-control-status" role="status" aria-live="polite"></div>
+                <div id="controlPreciosCategorias" class="price-control-tabs" role="tablist" aria-label="Categorías de productos"></div>
+                <div id="controlPreciosTabla" class="price-control-content">
+                    <div class="admin-card">Selecciona una categoría para ver sus productos.</div>
+                </div>
+            </div>
+
             <!-- 2. CATÁLOGOS: TALLAS, CATEGORÍAS, PROVEEDORES -->
             <div id="catalogoPanel" class="panel tabContent" style="display:none;">
                 <div class="admin-page-head">
@@ -2224,6 +2255,7 @@
     <script src="tasa-dolar-ui.js?v=201"></script>
     <script src="cliente.js?v=220"></script>
     <script src="etiquetas-precio.js?v=211"></script>
+    <script src="control-precios.js?v=1"></script>
     <script src="admin-funcionalidades.js?v=214"></script>
     <script src="fugas.js?v=311"></script>
     <script src="reportes.js?v=208"></script>
