@@ -4,6 +4,7 @@ const LEGACY_PUBLIC_FILES = Object.freeze({
   '/index.css': 'acceso/css/index.css',
   '/admin.html': 'admin/html/admin.html',
   '/admin.css': 'admin/css/admin.css',
+  '/control-precios.js': 'admin/js/control-precios.js',
   '/admin-funcionalidades.js': 'admin/js/admin-funcionalidades.js',
   '/admin-iva.js': 'admin/js/admin-iva.js',
   '/admin-mobile.js': 'admin/js/admin-mobile.js',
