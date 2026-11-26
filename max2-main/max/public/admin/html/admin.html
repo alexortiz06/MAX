@@ -18,6 +18,9 @@
     <script>
     function switchTab(tab) {
         const isReportsTab = ['reportes', 'reporte-compras', 'reporte-utilidad', 'reporte-ganancias'].includes(tab);
+        const reportsMenuWasOpen = tab === 'reportes'
+            && document.getElementById('reportesPanel')?.style.display !== 'none'
+            && document.getElementById('sidebarReportesLink')?.getAttribute('aria-expanded') === 'true';
         const featureByTab = {
             promociones: 'promotions',
             contabilidad: 'accounting',
@@ -142,7 +145,9 @@
             if (tab === 'reportes' || tab === 'reporte-compras' || tab === 'reporte-utilidad' || tab === 'reporte-ganancias') {
                 setTimeout(() => {
                     if (typeof initReportesHub === 'function') initReportesHub();
-                    if (typeof setReportesFlyoutOpen === 'function') setReportesFlyoutOpen(true);
+                    if (typeof setReportesFlyoutOpen === 'function') {
+                        setReportesFlyoutOpen(tab !== 'reportes' || !reportsMenuWasOpen);
+                    }
                     const mapOpen = {
                         'reporte-compras': 'compras',
                         'reporte-utilidad': 'utilidad',
@@ -154,7 +159,10 @@
                           if (typeof setReportesFlyoutOpen === 'function') setReportesFlyoutOpen(true);
                           else {
                             const fly = document.getElementById('reporteFlyout');
-                            if (fly) fly.classList.add('is-open');
+                            if (fly) {
+                                fly.classList.add('is-open');
+                                fly.hidden = false;
+                            }
                           }
                           const btn = document.querySelector(`.rpt-menu-item[data-report="${openId}"]`);
                           if (btn) btn.click();
@@ -702,6 +710,12 @@
                                 <span>Compras</span>
                             </a>
                         </li>
+                        <li class="sidebar-menu-item">
+                            <a href="#" class="sidebar-menu-link" id="btnAbrirFuga" onclick="return false;">
+                                <span class="sidebar-menu-icon">⚠️</span>
+                                <span>Fuga</span>
+                            </a>
+                        </li>
                     </ul>
                 </div>
                 <div class="sidebar-section">
@@ -753,12 +767,15 @@
                 <div class="sidebar-section">
                     <div class="sidebar-section-title">Reportes</div>
                     <ul class="sidebar-menu">
-                        <li class="sidebar-menu-item">
-                            <a href="#" id="sidebarReportesLink" class="sidebar-menu-link" onclick="switchTab('reportes'); return false;" aria-haspopup="true" aria-controls="reporteHubGrid" aria-expanded="false">
+                        <li class="sidebar-menu-item has-submenu">
+                            <a href="#" id="sidebarReportesLink" class="sidebar-menu-link" onclick="switchTab('reportes'); return false;" aria-haspopup="true" aria-controls="reporteFlyout" aria-expanded="false">
                                 <span class="sidebar-menu-icon">📊</span>
                                 <span>Centro de reportes</span>
                                 <span class="sidebar-menu-chevron" aria-hidden="true">⌄</span>
                             </a>
+                            <div id="reporteFlyout" class="sidebar-submenu rpt-sidebar-submenu" role="group" aria-label="Reportes disponibles" hidden>
+                                <div id="reporteHubGrid" class="rpt-menu"></div>
+                            </div>
                         </li>
                     </ul>
                 </div>
@@ -1361,9 +1378,6 @@
                         <h3>Inventario / Productos</h3>
                         <p class="admin-page-sub">Ropa, abastos, supermercado o ferretería: elige unidad (unidad, kg, litro…) y tallas solo si aplica.</p>
                     </div>
-                    <button type="button" class="btn primary fuga-open-btn" id="btnAbrirFuga">
-                        Registrar fuga
-                    </button>
                 </div>
                 <div class="admin-stack">
                 <div class="admin-card">
@@ -2067,15 +2081,6 @@
                     </div>
                 </div>
                 <div class="rpt-hub-workspace">
-                    <aside class="rpt-flyout" id="reporteFlyout">
-                        <div class="rpt-flyout-panel" id="reporteFlyoutPanel">
-                            <div class="rpt-flyout-panel-head">
-                                <span>Menú de reportes</span>
-                                <button type="button" id="rptFlyoutClose" class="rpt-flyout-close" title="Cerrar">×</button>
-                            </div>
-                            <div id="reporteHubGrid" class="rpt-menu"></div>
-                        </div>
-                    </aside>
                     <div id="reporteHubDetail" class="chart-container rpt-detail">
                         <div class="chart-header rpt-detail-head">
                             <h4 class="chart-title" id="reporteHubTitle">Detalle del reporte</h4>

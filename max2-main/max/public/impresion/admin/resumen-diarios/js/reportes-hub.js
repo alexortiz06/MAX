@@ -583,23 +583,15 @@
     const fly = document.getElementById('reporteFlyout');
     if (!fly) return;
     fly.classList.toggle('is-open', !!open);
+    fly.hidden = !open;
     const menuLink = document.getElementById('sidebarReportesLink');
     if (menuLink) menuLink.setAttribute('aria-expanded', open ? 'true' : 'false');
   }
   window.setReportesFlyoutOpen = setFlyoutOpen;
 
-  function setupFlyoutOnce() {
-    const fly = document.getElementById('reporteFlyout');
-    if (!fly || fly.dataset.bound === '1') return;
-    fly.dataset.bound = '1';
-    const closeBtn = document.getElementById('rptFlyoutClose');
-    if (closeBtn) closeBtn.addEventListener('click', () => setFlyoutOpen(false));
-  }
-
   function renderHubGrid() {
     const grid = document.getElementById('reporteHubGrid');
     if (!grid) return;
-    setupFlyoutOnce();
     bindHeaderActionsOnce();
     grid.innerHTML = REPORTS.map(r => `
       <button type="button" class="rpt-menu-item" data-report="${r.id}" style="--rpt:${r.color}">
@@ -614,7 +606,6 @@
       btn.addEventListener('click', () => {
         loadReport(btn.dataset.report);
         grid.querySelectorAll('.rpt-menu-item').forEach(b => b.classList.toggle('active', b === btn));
-        setFlyoutOpen(false);
       });
     });
   }

@@ -2492,8 +2492,6 @@ body.max-mobile-view .max-mobile-disabled {
 }
 body.max-mobile-view #logoutBtn,
 body.max-mobile-view .rpt-dl-btn,
-body.max-mobile-view .rpt-flyout-toggle,
-body.max-mobile-view .rpt-flyout-close,
 body.max-mobile-view .rpt-menu-item,
 body.max-mobile-view #rptHubPdfBtn,
 body.max-mobile-view #rptHubCsvBtn,
@@ -2527,15 +2525,6 @@ body.max-mobile-view .rpt-hub-head h2 {
 body.max-mobile-view .rpt-hub-workspace {
   flex-direction: column;
   gap: 12px;
-}
-body.max-mobile-view .rpt-flyout-toggle {
-  width: 100%;
-  writing-mode: horizontal-tb;
-  transform: none;
-  flex-direction: row;
-  border-radius: 14px;
-  padding: 14px 16px;
-  justify-content: space-between;
 }
 
 /* Reportes: botones de descarga */
@@ -2584,44 +2573,6 @@ body.max-mobile-view .rpt-flyout-toggle {
     flex-direction: column;
     min-height: 0;
     gap: 12px;
-  }
-  .rpt-flyout {
-    width: 100%;
-  }
-  .rpt-flyout-toggle {
-    width: 100%;
-    writing-mode: horizontal-tb;
-    transform: none;
-    flex-direction: row;
-    border-radius: 14px;
-    border: none;
-    padding: 14px 16px;
-    justify-content: space-between;
-    font-size: 0.95rem;
-    box-shadow: 0 8px 20px rgba(37, 99, 235, 0.28);
-  }
-  .rpt-flyout-toggle-icon,
-  .rpt-flyout-chevron {
-    writing-mode: horizontal-tb;
-    transform: none;
-  }
-  .rpt-flyout.is-open .rpt-flyout-toggle {
-    border-radius: 14px 14px 0 0;
-  }
-  .rpt-flyout-panel {
-    width: 100%;
-    max-width: 100%;
-    border-radius: 0 0 14px 14px;
-    border: 1px solid rgba(15, 23, 42, 0.08);
-    border-top: none;
-    max-height: 0;
-    opacity: 0;
-  }
-  .rpt-flyout.is-open .rpt-flyout-panel {
-    width: 100%;
-    max-width: 100%;
-    max-height: 55vh;
-    opacity: 1;
   }
   .rpt-detail {
     margin: 0;
@@ -2836,149 +2787,51 @@ body.max-mobile-view #reportesPanel .rpt-header-actions {
 .rpt-hub-workspace {
   display: flex;
   align-items: stretch;
-  gap: 0;
+  gap: 12px;
   min-height: 420px;
   position: relative;
 }
 
-.rpt-flyout {
-  display: flex;
-  align-items: stretch;
-  flex-shrink: 0;
-  z-index: 5;
-  position: relative;
+.rpt-sidebar-submenu[hidden] {
+  display: none;
 }
-
-.rpt-flyout-toggle {
-  width: 52px;
-  writing-mode: vertical-rl;
-  transform: rotate(180deg);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 16px 0;
-  border: 1px solid rgba(37, 99, 235, 0.25);
-  border-right: none;
-  border-radius: 14px 0 0 14px;
-  background: linear-gradient(180deg, var(--primary-dark) 0%, var(--primary) 100%);
-  color: #fff;
-  cursor: pointer;
-  font-family: Outfit, DM Sans, sans-serif;
-  font-weight: 700;
-  font-size: 0.92rem;
-  letter-spacing: 0.06em;
-  box-shadow: 0 8px 24px rgba(37, 99, 235, 0.25);
-  transition: background 0.2s ease, box-shadow 0.2s ease, width 0.2s ease;
-}
-.rpt-flyout-toggle:hover {
-  background: linear-gradient(180deg, var(--primary) 0%, var(--primary-light) 100%);
-  box-shadow: 0 10px 28px rgba(37, 99, 235, 0.35);
-}
-.rpt-flyout.is-open .rpt-flyout-toggle {
-  border-radius: 14px 0 0 14px;
-}
-.rpt-flyout-toggle-icon {
-  writing-mode: horizontal-tb;
-  transform: rotate(180deg);
-  font-size: 1.1rem;
-  line-height: 1;
-}
-.rpt-flyout-chevron {
-  writing-mode: horizontal-tb;
-  transform: rotate(180deg);
-  font-size: 1.35rem;
-  line-height: 1;
-  opacity: 0.9;
-}
-
-.rpt-flyout-panel {
-  width: 0;
-  max-width: 0;
-  opacity: 0;
-  overflow: hidden;
-  background: #fff;
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  border-left: none;
-  border-radius: 0 14px 14px 0;
-  box-shadow: 12px 0 28px rgba(15, 23, 42, 0.08);
-  transition: max-width 0.28s ease, width 0.28s ease, opacity 0.2s ease, padding 0.28s ease;
-  display: flex;
-  flex-direction: column;
-  background-image:
-    radial-gradient(120% 80% at 0% 0%, rgba(37, 99, 235, 0.08), transparent 55%),
-    linear-gradient(180deg, #ffffff, #f8fafc);
-}
-.rpt-flyout.is-open .rpt-flyout-panel {
-  width: 280px;
-  max-width: 280px;
-  opacity: 1;
-}
-
-.rpt-flyout-panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 14px 14px 10px;
-  font-size: 0.78rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--primary-dark);
-  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
-  white-space: nowrap;
-}
-.rpt-flyout-close {
-  width: 28px;
-  height: 28px;
-  border: none;
-  border-radius: 8px;
-  background: rgba(15, 23, 42, 0.06);
-  color: #334155;
-  font-size: 1.2rem;
-  line-height: 1;
-  cursor: pointer;
-}
-.rpt-flyout-close:hover { background: #fee2e2; color: #b91c1c; }
 
 .rpt-menu {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px;
+  gap: 2px;
+  padding: 4px 6px 8px 12px;
   overflow-y: auto;
-  max-height: min(62vh, 560px);
+  max-height: min(65vh, 560px);
 }
 
 .rpt-menu-item {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
+  align-items: center;
+  gap: 8px;
   text-align: left;
   width: 100%;
-  padding: 10px 12px;
+  padding: 8px 9px;
   border: 1px solid transparent;
   border-left: 3px solid var(--rpt, var(--primary));
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.7);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.035);
   cursor: pointer;
   font-family: inherit;
-  color: inherit;
-  transition: background 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+  color: var(--text-white);
+  transition: background 0.15s ease, border-color 0.15s ease;
 }
 .rpt-menu-item:hover {
-  background: #fff;
-  transform: translateX(3px);
-  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
-  border-color: rgba(15, 23, 42, 0.06);
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.08);
 }
 .rpt-menu-item.active {
-  background: color-mix(in srgb, var(--rpt, var(--primary)) 10%, #fff);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--rpt, var(--primary)) 28%, transparent);
+  background: rgba(37, 99, 235, 0.2);
+  border-color: rgba(255, 255, 255, 0.08);
 }
 .rpt-menu-icon {
-  font-size: 1.15rem;
-  line-height: 1.2;
+  font-size: 1rem;
+  line-height: 1;
   flex-shrink: 0;
 }
 .rpt-menu-copy {
@@ -2989,18 +2842,18 @@ body.max-mobile-view #reportesPanel .rpt-header-actions {
 }
 .rpt-menu-title {
   font-weight: 700;
-  font-size: 0.88rem;
-  color: var(--text-primary);
+  font-size: 0.78rem;
+  color: rgba(255, 255, 255, 0.9);
 }
 .rpt-menu-desc {
-  font-size: 0.72rem;
-  color: var(--text-muted);
+  font-size: 0.66rem;
+  color: rgba(255, 255, 255, 0.55);
   line-height: 1.3;
 }
 
 .rpt-detail {
   flex: 1;
-  margin: 0 0 0 12px;
+  margin: 0;
   min-width: 0;
 }
 .rpt-empty {
