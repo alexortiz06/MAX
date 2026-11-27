@@ -2009,19 +2009,38 @@ function destroyChartOnCanvas(canvas) {
     }
 }
 
-// Cargar margen de ganancia por categoría con gráfica (barras: categorías discretas)
+// Mostrar el porcentaje de ganancia actual configurado por producto y categoría.
 async function cargarMargenCategoria() {
     const wrapId = 'margenChartWrap';
     const canvasId = 'margenChart';
     try {
-        const res = await fetch('/api/reportes/margen-categoria', { credentials: 'include' });
+        const res = await fetch('/api/control-precios', { credentials: 'include' });
         const data = await res.json();
-        const cats = (data && data.ok && Array.isArray(data.categorias))
-            ? data.categorias.filter((c) => Number(c.total_productos || 0) > 0 || Number(c.total_ventas || 0) > 0)
-            : [];
+        if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudieron cargar los porcentajes.');
+        const categorias = Array.isArray(data.categorias) ? data.categorias : [];
+        const productos = Array.isArray(data.productos) ? data.productos : [];
+        const porCategoria = new Map(categorias.map(c => [
+            String(c.id_categoria),
+            { categoria: c.nombre || 'Sin categoría', porcentajes: [] }
+        ]));
+        productos.forEach(producto => {
+            const porcentaje = Number(producto.porcentaje_ganancia);
+            const categoria = porCategoria.get(String(producto.id_categoria));
+            if (categoria && producto.porcentaje_ganancia != null && Number.isFinite(porcentaje)) {
+                categoria.porcentajes.push(porcentaje);
+            }
+        });
+        const cats = [...porCategoria.values()]
+            .filter(c => c.porcentajes.length)
+            .map(c => ({
+                categoria: c.categoria,
+                total_productos: c.porcentajes.length,
+                porcentaje_ganancia: c.porcentajes.reduce((sum, value) => sum + value, 0) / c.porcentajes.length
+            }))
+            .sort((a, b) => b.porcentaje_ganancia - a.porcentaje_ganancia);
 
         if (!cats.length) {
-            window.MaxDashCharts.showEmpty(wrapId, 'Sin datos de margen por categoría');
+            window.MaxDashCharts.showEmpty(wrapId, 'Configura el % de ganancia en Control de precios para ver la gráfica');
             window.margenChartInstance = null;
             return;
         }
@@ -2039,10 +2058,10 @@ async function cargarMargenCategoria() {
                 const n = String(c.categoria || '—');
                 return n.length > 16 ? n.slice(0, 14) + '…' : n;
             });
-            const margenes = cats.map((c) => Number(c.margen_promedio || 0));
-            const colors = margenes.map((m) => (m >= 30 ? '#059669' : m >= 15 ? '#2563eb' : m >= 0 ? '#d97706' : '#dc2626'));
-            const yMin = Math.min(0, ...margenes);
-            const yMax = Math.max(0, ...margenes);
+            const porcentajes = cats.map((c) => Number(c.porcentaje_ganancia || 0));
+            const colors = porcentajes.map((m) => (m >= 30 ? '#059669' : m >= 15 ? '#2563eb' : '#d97706'));
+            const yMin = Math.min(0, ...porcentajes);
+            const yMax = Math.max(0, ...porcentajes);
             const pad = Math.max(8, (yMax - yMin) * 0.2 || 10);
 
             const valueLabelsPlugin = {
@@ -2055,7 +2074,7 @@ async function cargarMargenCategoria() {
                     ctx.font = '600 12px DM Sans, sans-serif';
                     ctx.textAlign = 'center';
                     meta.data.forEach((bar, i) => {
-                        const val = margenes[i];
+                        const val = porcentajes[i];
                         if (val == null || Number.isNaN(val)) return;
                         const txt = Number(val).toFixed(1) + '%';
                         const above = val >= 0;
@@ -2073,8 +2092,8 @@ async function cargarMargenCategoria() {
                 data: {
                     labels,
                     datasets: [{
-                        label: 'Margen (%)',
-                        data: margenes,
+                        label: 'Ganancia configurada (%)',
+                        data: porcentajes,
                         backgroundColor: colors.map((c) => c + 'cc'),
                         borderColor: colors,
                         borderWidth: 2,
@@ -2101,10 +2120,8 @@ async function cargarMargenCategoria() {
                                 label: (context) => {
                                     const cat = cats[context.dataIndex] || {};
                                     return [
-                                        'Margen: ' + Number(context.parsed.y || 0).toFixed(1) + '%',
-                                        'Utilidad: $' + Number(cat.utilidad_total || 0).toFixed(2),
-                                        'Ventas: $' + Number(cat.total_ventas || 0).toFixed(2),
-                                        'Costo: $' + Number(cat.total_costos || 0).toFixed(2)
+                                        'Ganancia configurada: ' + Number(context.parsed.y || 0).toFixed(1) + '%',
+                                        'Productos configurados: ' + Number(cat.total_productos || 0)
                                     ];
                                 }
                             }
@@ -2131,7 +2148,7 @@ async function cargarMargenCategoria() {
                             },
                             title: {
                                 display: true,
-                                text: 'Margen (%)',
+                                text: 'Ganancia configurada (%)',
                                 color: '#64748b'
                             }
                         }
@@ -2144,8 +2161,8 @@ async function cargarMargenCategoria() {
             });
         });
     } catch (e) {
-        console.error('Error cargando margen por categoría:', e);
-        window.MaxDashCharts.showEmpty(wrapId, 'Error al cargar margen por categoría');
+        console.error('Error cargando ganancia configurada por categoría:', e);
+        window.MaxDashCharts.showEmpty(wrapId, 'Error al cargar porcentajes de Control de precios');
         window.margenChartInstance = null;
     }
 }
