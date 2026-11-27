@@ -712,7 +712,7 @@ ${formato === 'detallado' && pagosDetallados ? `<div class="section"><strong>Ven
       }
 
       const ventasHtml = ventas.length
-        ? `<div class="lic-hist-table-wrap"><table class="lic-hist-table">
+        ? `<div class="lic-hist-table-wrap"><table class="lic-hist-table lic-hist-sales-table">
             <thead>
               <tr>
                 <th>Fecha</th>
@@ -750,7 +750,7 @@ ${formato === 'detallado' && pagosDetallados ? `<div class="section"><strong>Ven
 
       const devHtml = devoluciones.length
         ? `<h4 class="lic-section-title" style="margin-top:1rem;">Detalle de devoluciones</h4>
-           <div class="lic-hist-table-wrap"><table class="lic-hist-table">
+           <div class="lic-hist-table-wrap"><table class="lic-hist-table lic-hist-returns-table">
              <thead>
                <tr>
                  <th>Fecha</th>
