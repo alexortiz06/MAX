@@ -3891,7 +3891,8 @@ body.max-mobile-view #reportesPanel .rpt-header-actions {
   max-width: 1700px;
   height: calc(100vh - 24px);
   max-height: calc(100vh - 24px);
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
   background: #fff;
   border: 1px solid #e2e8f0;
   border-radius: 20px;
@@ -4011,8 +4012,8 @@ body.max-mobile-view #reportesPanel .rpt-header-actions {
   color: #0f172a;
 }
 .lic-hist-body {
-  flex: 1;
-  min-height: 0;
+  flex: 1 1 auto;
+  min-height: 220px;
   overflow-y: auto;
 }
 .lic-hist-table-wrap {
@@ -4181,11 +4182,47 @@ body.max-mobile-view #reportesPanel .rpt-header-actions {
     max-height: calc(100vh - 16px);
     border-radius: 16px;
   }
+  .lic-hist-head,
+  .lic-hist-filters,
+  .lic-hist-filtro-msg,
+  .lic-hist-resumen {
+    flex-shrink: 0;
+  }
+  .lic-hist-head {
+    align-items: flex-start;
+    margin-bottom: 0.6rem;
+  }
   .lic-hist-close-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 150px) auto;
+    align-items: end;
+    width: 100%;
     padding-right: 0;
+  }
+  .lic-hist-close-actions select {
+    width: 100%;
+    min-width: 0;
+    padding: 6px 8px;
+  }
+  .lic-hist-cierre-msg {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+  .lic-hist-filters {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    padding: 8px;
+  }
+  .lic-hist-field input[type="date"],
+  .lic-hist-field select {
+    min-width: 0;
+    padding: 6px;
+    font-size: 0.78rem;
   }
   .lic-hist-filter-actions {
     width: 100%;
+    grid-column: 1 / -1;
     margin-left: 0;
   }
   .lic-hist-filter-actions .btn {
