@@ -1,8 +1,8 @@
 {
   "version": "1.0.0",
   "features": {
-    "accounting": true,
-    "accountingReports": true,
+    "accounting": false,
+    "accountingReports": false,
     "promotions": false,
     "cajaMayor": false,
     "iva": false,
