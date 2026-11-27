@@ -3886,8 +3886,9 @@ body.max-mobile-view #reportesPanel .rpt-header-actions {
   position: relative;
   display: flex;
   flex-direction: column;
-  width: calc(100vw - 24px);
-  max-width: 1800px;
+  box-sizing: border-box;
+  width: min(96vw, 1700px);
+  max-width: 1700px;
   height: calc(100vh - 24px);
   max-height: calc(100vh - 24px);
   overflow: hidden;
@@ -4024,7 +4025,7 @@ body.max-mobile-view #reportesPanel .rpt-header-actions {
 }
 .lic-hist-table {
   width: 100%;
-  min-width: 0;
+  min-width: 1120px;
   table-layout: fixed;
   border-collapse: collapse;
   font-size: 0.84rem;
@@ -4036,6 +4037,11 @@ body.max-mobile-view #reportesPanel .rpt-header-actions {
   border-bottom: 1px solid #eef2f7;
   vertical-align: top;
   overflow-wrap: anywhere;
+}
+.lic-hist-empty-cell {
+  padding: 1.5rem !important;
+  color: #64748b;
+  text-align: center !important;
 }
 .lic-hist-table th {
   font-size: 0.72rem;

@@ -706,13 +706,7 @@ ${formato === 'detallado' && pagosDetallados ? `<div class="section"><strong>Ven
       const ventas = Array.isArray(data.ventas) ? data.ventas : [];
       const devoluciones = Array.isArray(data.devoluciones) ? data.devoluciones : [];
 
-      if (!ventas.length && !devoluciones.length) {
-        body.innerHTML = `<div class="lic-empty">Sin actividad ${escapeHtml(filtro.label)}.</div>`;
-        return;
-      }
-
-      const ventasHtml = ventas.length
-        ? `<div class="lic-hist-table-wrap"><table class="lic-hist-table lic-hist-sales-table">
+      const ventasHtml = `<div class="lic-hist-table-wrap"><table class="lic-hist-table lic-hist-sales-table">
             <thead>
               <tr>
                 <th>Fecha</th>
@@ -725,7 +719,7 @@ ${formato === 'detallado' && pagosDetallados ? `<div class="section"><strong>Ven
               </tr>
             </thead>
             <tbody>
-              ${ventas.map((v) => {
+              ${ventas.length ? ventas.map((v) => {
                 const fh = fmtFechaHora(v.fecha_hora);
                 const comprador = escapeHtml(v.cliente_nombre || 'Cliente general');
                 const ced = v.cliente_cedula ? `<small>${escapeHtml(v.cliente_cedula)}</small>` : '';
@@ -743,10 +737,9 @@ ${formato === 'detallado' && pagosDetallados ? `<div class="section"><strong>Ven
                   <td>${devCell}</td>
                   <td><button type="button" class="btn btn-small secondary lic-hist-view-btn" data-venta-id="${Number(v.id_venta)}">Ver factura</button></td>
                 </tr>`;
-              }).join('')}
+              }).join('') : `<tr><td class="lic-hist-empty-cell" colspan="7">Sin ventas ${escapeHtml(filtro.label)}.</td></tr>`}
             </tbody>
-          </table></div>`
-        : '<div class="lic-empty">Sin ventas en el período.</div>';
+          </table></div>`;
 
       const devHtml = devoluciones.length
         ? `<h4 class="lic-section-title" style="margin-top:1rem;">Detalle de devoluciones</h4>
