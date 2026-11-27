@@ -8,6 +8,79 @@
 
 // ==================== COMPRAS ====================
 let itemsCompra = [];
+let ingresosContablesCache = [];
+let pagosContablesCache = [];
+let movimientosCajaCache = [];
+let libroProveedorCache = null;
+
+function escapeContabilidadHtml(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, char => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+    }[char]));
+}
+
+function fechaContabilidad(value) {
+    if (!value) return '—';
+    const date = value instanceof Date ? value : new Date(String(value).replace(' ', 'T'));
+    if (Number.isNaN(date.getTime())) return String(value).replace('T', ' ').slice(0, 19);
+    return date.toLocaleString('es-VE');
+}
+
+function formatoMontoContable(value) {
+    return '$' + (Number(value) || 0).toLocaleString('es-VE', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+    });
+}
+
+function descargarExcelContable(filename, title, subtitle, headers, rows, totals = []) {
+    if (!rows.length) {
+        alert('No hay datos para exportar en este apartado.');
+        return;
+    }
+    const escape = escapeContabilidadHtml;
+    const cell = value => {
+        if (typeof value === 'number' && Number.isFinite(value)) {
+            return `<td class="workbook-number">${value}</td>`;
+        }
+        return `<td>${escape(value)}</td>`;
+    };
+    const tableRows = rows.map(row => `<tr>${row.map(cell).join('')}</tr>`).join('');
+    const totalRow = totals.length
+        ? `<tr class="workbook-total">${totals.map(cell).join('')}</tr>`
+        : '';
+    const html = `<!doctype html><html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">
+<head><meta charset="UTF-8"><!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>Contabilidad</x:Name><x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]-->
+<style>
+body{font-family:Calibri,Arial,sans-serif;color:#1f2937}
+table{border-collapse:collapse;min-width:720px}
+td{padding:8px 10px;border:1px solid #dbe3ee}
+.workbook-title{padding:16px 12px;color:#fff;background:#17365d;font-size:18pt;font-weight:700}
+.workbook-subtitle{padding:9px 12px;color:#475569;background:#eef3f8;font-size:10pt}
+.workbook-header{color:#fff;background:#2563a6;font-weight:700}
+.workbook-header td{background:#2563a6}
+tr:nth-child(even) td{background:#f4f7fb}
+.workbook-number{text-align:right;mso-number-format:"$ #,##0.00"}
+.workbook-total td{padding-top:10px;border-top:2px solid #17365d;background:#e2eaf3;font-weight:700}
+</style></head><body><table>
+<tr><td class="workbook-title" colspan="${headers.length}">${escape(title)}</td></tr>
+<tr><td class="workbook-subtitle" colspan="${headers.length}">${escape(subtitle)} · Generado ${escape(fechaContabilidad(new Date()))}</td></tr>
+<tr class="workbook-header">${headers.map(header => `<td>${escape(header)}</td>`).join('')}</tr>
+${tableRows}${totalRow}</table></body></html>`;
+    const blob = new Blob(['\uFEFF', html], { type: 'application/vnd.ms-excel;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${filename.replace(/[^a-z0-9_-]+/gi, '-')}.xls`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 document.addEventListener('DOMContentLoaded', function() {
         // Cargar ventas del mes en el panel de Ventas (administrador)
@@ -101,6 +174,11 @@ document.addEventListener('DOMContentLoaded', function() {
         document.getElementById('selectPeriodoIngresos').addEventListener('change', cargarIngresos);
         cargarIngresos();
     }
+    document.getElementById('btnExportarIngresosExcel')?.addEventListener('click', exportarIngresosExcel);
+    document.getElementById('btnExportarPagosExcel')?.addEventListener('click', exportarPagosProveedoresExcel);
+    document.getElementById('btnExportarCajaExcel')?.addEventListener('click', exportarMovimientosCajaExcel);
+    document.getElementById('btnExportarLibroProveedorExcel')?.addEventListener('click', exportarLibroProveedorExcel);
+    document.getElementById('buscarMovimientoCaja')?.addEventListener('input', renderMovimientosCaja);
 
     // Cuentas por pagar
     cargarCuentasPagar();
@@ -873,22 +951,43 @@ async function cargarIngresos() {
         const tbody = document.getElementById('tbodyIngresos');
         if (!tbody) return;
         const ingresos = data.ingresos || [];
+        ingresosContablesCache = ingresos;
         if (!ingresos.length) {
             tbody.innerHTML = '<tr><td colspan="3" style="padding:var(--spacing-md);text-align:center;">Sin ingresos en este período</td></tr>';
             return;
         }
         tbody.innerHTML = ingresos.map(ing => `
             <tr>
-                <td style="padding:var(--spacing-md);">${ing.fecha_hora}</td>
-                <td style="padding:var(--spacing-md);text-align:right;">$${parseFloat(ing.total_venta).toFixed(2)}</td>
-                <td style="padding:var(--spacing-md);">${ing.tipo_pago}</td>
+                <td style="padding:var(--spacing-md);">${escapeContabilidadHtml(fechaContabilidad(ing.fecha_hora))}</td>
+                <td style="padding:var(--spacing-md);text-align:right;">${formatoMontoContable(ing.total_venta)}</td>
+                <td style="padding:var(--spacing-md);">${escapeContabilidadHtml(ing.tipo_pago || '—')}</td>
             </tr>
         `).join('');
     } catch (error) {
         console.error('Error cargando ingresos:', error);
+        ingresosContablesCache = [];
         const tbody = document.getElementById('tbodyIngresos');
         if (tbody) tbody.innerHTML = '<tr><td colspan="3" style="padding:var(--spacing-md);text-align:center;">Error al cargar</td></tr>';
     }
+}
+
+function exportarIngresosExcel() {
+    const periodo = document.getElementById('selectPeriodoIngresos')?.value || 'mes';
+    const periodoLabel = { mes: 'Mes actual', trimestre: 'Trimestre actual', anual: 'Año actual' }[periodo] || periodo;
+    const rows = ingresosContablesCache.map(ing => [
+        fechaContabilidad(ing.fecha_hora),
+        Number(ing.total_venta) || 0,
+        ing.tipo_pago || '—'
+    ]);
+    const total = ingresosContablesCache.reduce((sum, ing) => sum + (Number(ing.total_venta) || 0), 0);
+    descargarExcelContable(
+        `ingresos-por-ventas-${periodo}`,
+        'Ingresos por ventas',
+        periodoLabel,
+        ['Fecha', 'Monto (USD)', 'Tipo de pago'],
+        rows,
+        ['TOTAL', total, '']
+    );
 }
 
 async function cargarPagosProveedoresLibro() {
@@ -899,6 +998,7 @@ async function cargarPagosProveedoresLibro() {
         const res = await fetch('/api/contabilidad/pagos-proveedores', { credentials: 'include' });
         const data = await res.json();
         const pagos = data.pagos || [];
+        pagosContablesCache = pagos;
         if (!pagos.length) {
             tbody.innerHTML = '<tr><td colspan="6" style="padding:var(--spacing-md);text-align:center;">Aún no hay pagos registrados. Usa Libro proveedores para registrar pagos.</td></tr>';
             return;
@@ -908,24 +1008,45 @@ async function cargarPagosProveedoresLibro() {
                 ? `Factura ${p.numero_factura}`
                 : (p.id_compra ? `Compra #${p.id_compra}` : '—');
             const fecha = p.fecha_pago
-                ? String(p.fecha_pago).replace('T', ' ').slice(0, 19)
+                ? fechaContabilidad(p.fecha_pago)
                 : '—';
             return `
             <tr>
-                <td style="padding:var(--spacing-md);">${fecha}</td>
-                <td style="padding:var(--spacing-md);">${p.nombre_proveedor || 'Sin proveedor'}</td>
-                <td style="padding:var(--spacing-md);">${compra}</td>
-                <td style="padding:var(--spacing-md);text-align:right;">$${parseFloat(p.monto || 0).toFixed(2)}</td>
-                <td style="padding:var(--spacing-md);">${p.metodo_pago || '—'}</td>
-                <td style="padding:var(--spacing-md);">${p.referencia || '—'}</td>
+                <td style="padding:var(--spacing-md);">${escapeContabilidadHtml(fecha)}</td>
+                <td style="padding:var(--spacing-md);">${escapeContabilidadHtml(p.nombre_proveedor || 'Sin proveedor')}</td>
+                <td style="padding:var(--spacing-md);">${escapeContabilidadHtml(compra)}</td>
+                <td style="padding:var(--spacing-md);text-align:right;">${formatoMontoContable(p.monto)}</td>
+                <td style="padding:var(--spacing-md);">${escapeContabilidadHtml(p.metodo_pago || '—')}</td>
+                <td style="padding:var(--spacing-md);">${escapeContabilidadHtml(p.referencia || '—')}</td>
             </tr>`;
         }).join('');
     } catch (error) {
         console.error('Error cargando pagos proveedores:', error);
+        pagosContablesCache = [];
         tbody.innerHTML = '<tr><td colspan="6" style="padding:var(--spacing-md);text-align:center;">Error al cargar</td></tr>';
     }
 }
 window.cargarPagosProveedoresLibro = cargarPagosProveedoresLibro;
+
+function exportarPagosProveedoresExcel() {
+    const rows = pagosContablesCache.map(p => [
+        fechaContabilidad(p.fecha_pago),
+        p.nombre_proveedor || 'Sin proveedor',
+        p.numero_factura ? `Factura ${p.numero_factura}` : (p.id_compra ? `Compra #${p.id_compra}` : '—'),
+        Number(p.monto) || 0,
+        p.metodo_pago || '—',
+        p.referencia || '—'
+    ]);
+    const total = pagosContablesCache.reduce((sum, pago) => sum + (Number(pago.monto) || 0), 0);
+    descargarExcelContable(
+        'pagos-a-proveedores',
+        'Pagos a proveedores',
+        'Libro de pagos registrados (últimos 200 movimientos)',
+        ['Fecha', 'Proveedor', 'Compra / Factura', 'Monto (USD)', 'Método', 'Referencia'],
+        rows,
+        ['TOTAL', '', '', total, '', '']
+    );
+}
 
 // ==================== FUNCIONES DE VENTAS (ADMIN) ====================
 async function cargarVentasAdmin(busqueda = '') {
@@ -1168,10 +1289,13 @@ async function cargarLibroProveedor() {
     const tfoot = document.getElementById('tfootLibroProveedor');
     const nombreEl = document.getElementById('libroProveedorNombre');
     const resumenEl = document.getElementById('libroProveedorResumen');
+    const exportButton = document.getElementById('btnExportarLibroProveedorExcel');
     if (!sel || !tbody) return;
 
     const id = sel.value;
     if (!id) {
+        libroProveedorCache = null;
+        if (exportButton) exportButton.disabled = true;
         if (nombreEl) nombreEl.textContent = '—';
         if (resumenEl) resumenEl.hidden = true;
         if (tfoot) tfoot.hidden = true;
@@ -1179,15 +1303,25 @@ async function cargarLibroProveedor() {
         return;
     }
 
+    libroProveedorCache = null;
+    if (exportButton) exportButton.disabled = true;
     tbody.innerHTML = '<tr class="libro-empty"><td colspan="6">Cargando libro…</td></tr>';
     try {
         const res = await fetch(`/api/contabilidad/libro-proveedor/${id}`, { credentials: 'include' });
         const data = await res.json();
         if (!data.ok) {
-            tbody.innerHTML = `<tr class="libro-empty"><td colspan="6">${data.error || 'No se pudo cargar el libro'}</td></tr>`;
+            libroProveedorCache = null;
+            if (exportButton) exportButton.disabled = true;
+            tbody.innerHTML = `<tr class="libro-empty"><td colspan="6">${escapeContabilidadHtml(data.error || 'No se pudo cargar el libro')}</td></tr>`;
             return;
         }
 
+        libroProveedorCache = {
+            proveedor: data.proveedor || { nombre: 'Proveedor' },
+            resumen: data.resumen || { total_debe: 0, total_haber: 0, saldo: 0 },
+            movimientos: data.movimientos || []
+        };
+        if (exportButton) exportButton.disabled = false;
         if (nombreEl) nombreEl.textContent = data.proveedor?.nombre || 'Proveedor';
         const r = data.resumen || { total_debe: 0, total_haber: 0, saldo: 0 };
         const setTxt = (elId, val) => {
@@ -1217,7 +1351,7 @@ async function cargarLibroProveedor() {
             const haber = m.haber > 0 ? fmtLibroMoney(m.haber) : '';
             return `<tr class="libro-row libro-row-${m.tipo || ''}">
                 <td class="col-fecha">${fmtLibroFecha(m.fecha)}</td>
-                <td class="col-concepto">${m.concepto || ''}</td>
+                <td class="col-concepto">${escapeContabilidadHtml(m.concepto || '')}</td>
                 <td class="col-num col-debe">${debe}</td>
                 <td class="col-num col-haber">${haber}</td>
                 <td class="col-num col-saldo">${fmtLibroMoney(m.saldo)}</td>
@@ -1226,8 +1360,33 @@ async function cargarLibroProveedor() {
         }).join('');
     } catch (error) {
         console.error('Error cargando libro proveedor:', error);
+        libroProveedorCache = null;
+        if (exportButton) exportButton.disabled = true;
         tbody.innerHTML = '<tr class="libro-empty"><td colspan="6">Error al cargar el libro.</td></tr>';
     }
+}
+
+function exportarLibroProveedorExcel() {
+    if (!libroProveedorCache) {
+        alert('Selecciona un proveedor para exportar su libro.');
+        return;
+    }
+    const { proveedor, resumen, movimientos } = libroProveedorCache;
+    const rows = movimientos.map(m => [
+        fechaContabilidad(m.fecha),
+        m.concepto || '',
+        Number(m.debe) || 0,
+        Number(m.haber) || 0,
+        Number(m.saldo) || 0
+    ]);
+    descargarExcelContable(
+        `libro-proveedor-${proveedor.nombre || 'proveedor'}`,
+        `Libro de proveedor · ${proveedor.nombre || 'Proveedor'}`,
+        'Cuenta corriente · Debe, Haber y saldo',
+        ['Fecha', 'Concepto', 'Debe (USD)', 'Haber (USD)', 'Saldo (USD)'],
+        rows,
+        ['TOTALES', '', Number(resumen.total_debe) || 0, Number(resumen.total_haber) || 0, Number(resumen.saldo) || 0]
+    );
 }
 
 window.cargarLibroProveedor = cargarLibroProveedor;
@@ -1298,37 +1457,82 @@ window.registrarPago = async function() {
 };
 
 // ==================== FUNCIONES DE CONTROL DE CAJA ====================
+function getMovimientosCajaFiltrados() {
+    const query = String(document.getElementById('buscarMovimientoCaja')?.value || '')
+        .trim()
+        .toLocaleLowerCase('es-VE');
+    if (!query) return movimientosCajaCache;
+    return movimientosCajaCache.filter(mov =>
+        [mov.tipo, mov.descripcion, mov.referencia, mov.nombre_usuario, mov.monto, mov.fecha_hora]
+            .some(value => String(value == null ? '' : value).toLocaleLowerCase('es-VE').includes(query))
+    );
+}
+
+function renderMovimientosCaja() {
+    const tbody = document.getElementById('tbodyMovimientosCaja');
+    const count = document.getElementById('movimientosCajaCount');
+    if (!tbody) return;
+    const movimientos = getMovimientosCajaFiltrados();
+    if (count) count.textContent = `${movimientos.length} de ${movimientosCajaCache.length} movimientos`;
+    if (!movimientos.length) {
+        const message = movimientosCajaCache.length
+            ? 'No hay movimientos que coincidan con la búsqueda.'
+            : 'No hay movimientos de caja registrados.';
+        tbody.innerHTML = `<tr><td colspan="6" class="conta-table-message">${message}</td></tr>`;
+        return;
+    }
+
+    tbody.innerHTML = movimientos.map(mov => {
+        const tipo = String(mov.tipo || 'Movimiento').replace(/_/g, ' ');
+        const isEgreso = /egreso|salida/i.test(tipo);
+        const referencia = mov.referencia == null || mov.referencia === '' ? '—' : mov.referencia;
+        return `<tr>
+            <td>${escapeContabilidadHtml(fechaContabilidad(mov.fecha_hora))}</td>
+            <td><span class="conta-caja-type${isEgreso ? ' is-egreso' : ''}">${escapeContabilidadHtml(tipo)}</span></td>
+            <td>${escapeContabilidadHtml(mov.descripcion || 'Sin descripción')}</td>
+            <td>${escapeContabilidadHtml(referencia)}</td>
+            <td>${escapeContabilidadHtml(mov.nombre_usuario || '—')}</td>
+            <td class="num conta-caja-amount">${formatoMontoContable(mov.monto)}</td>
+        </tr>`;
+    }).join('');
+}
+
 async function cargarMovimientosCaja() {
+    const tbody = document.getElementById('tbodyMovimientosCaja');
+    if (!tbody) return;
+    tbody.innerHTML = '<tr><td colspan="6" class="conta-table-message">Cargando movimientos…</td></tr>';
     try {
-        const res = await fetch('/api/caja/movimientos');
+        const res = await fetch('/api/caja/movimientos', { credentials: 'include' });
         const data = await res.json();
-        const lista = document.getElementById('listaMovimientosCaja');
-        if (!lista) return;
-        
-        if (!data.ok || !data.movimientos || data.movimientos.length === 0) {
-            lista.innerHTML = '<div class="item">No hay movimientos de caja registrados.</div>';
-            return;
-        }
-        
-            lista.innerHTML = data.movimientos.map(mov => `
-                <div class="item">
-                    <div>
-                    <strong>${mov.tipo || 'Movimiento'}</strong><br>
-                    <strong>Monto:</strong> $${parseFloat(mov.monto || 0).toFixed(2)}<br>
-                    <strong>Descripción:</strong> ${mov.descripcion || 'Sin descripción'}<br>
-                    <strong>Fecha:</strong> ${mov.fecha_hora || 'N/A'}<br>
-                    <strong>Usuario:</strong> ${mov.nombre_usuario || 'N/A'}<br>
-                    ${mov.referencia ? `<strong>Referencia:</strong> ${mov.referencia}<br>` : ''}
-                    </div>
-                </div>
-            `).join('');
+        if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudieron cargar los movimientos.');
+        movimientosCajaCache = Array.isArray(data.movimientos) ? data.movimientos : [];
+        renderMovimientosCaja();
     } catch (error) {
         console.error('Error cargando movimientos de caja:', error);
-        const lista = document.getElementById('listaMovimientosCaja');
-        if (lista) {
-            lista.innerHTML = '<div class="item">Error al cargar movimientos de caja.</div>';
-        }
+        movimientosCajaCache = [];
+        tbody.innerHTML = '<tr><td colspan="6" class="conta-table-message">Error al cargar movimientos de caja.</td></tr>';
+        const count = document.getElementById('movimientosCajaCount');
+        if (count) count.textContent = '';
     }
+}
+
+function exportarMovimientosCajaExcel() {
+    const movimientos = getMovimientosCajaFiltrados();
+    const rows = movimientos.map(mov => [
+        fechaContabilidad(mov.fecha_hora),
+        String(mov.tipo || 'Movimiento').replace(/_/g, ' '),
+        mov.descripcion || 'Sin descripción',
+        mov.referencia == null || mov.referencia === '' ? '—' : String(mov.referencia),
+        mov.nombre_usuario || '—',
+        Number(mov.monto) || 0
+    ]);
+    descargarExcelContable(
+        'control-de-caja',
+        'Control de caja · Movimientos',
+        `Movimientos mostrados: ${movimientos.length} (máximo 500 recientes)`,
+        ['Fecha', 'Tipo', 'Descripción', 'Referencia', 'Usuario', 'Monto (USD)'],
+        rows
+    );
 }
 
 // ==================== FUNCIONES DE CONCILIACIÓN ====================

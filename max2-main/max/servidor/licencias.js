@@ -268,20 +268,29 @@ function registerLicenciasRoutes(app, { pool, requiereRol, isCajaMayorRequest, g
 
       const hasProductSnapshot = await columnExists(pool, 'detalleventa', 'producto_nombre');
       const hasItemDiscount = await columnExists(pool, 'detalleventa', 'descuento_unitario');
+      const hasTotalDiscount = await columnExists(pool, 'detalleventa', 'descuento_total');
+      const hasAppliedPromotion = await columnExists(pool, 'detalleventa', 'id_promocion_aplicada');
       const hasUnit = await columnExists(pool, 'productos', 'unidad_medida');
       const productName = hasProductSnapshot
         ? `COALESCE(NULLIF(dv.producto_nombre, ''), p.nombre)`
         : 'p.nombre';
-      const itemDiscount = hasItemDiscount ? 'COALESCE(dv.descuento_unitario, 0)' : '0';
+      const itemDiscount = hasTotalDiscount
+        ? 'COALESCE(dv.descuento_total, 0)'
+        : hasItemDiscount
+          ? 'COALESCE(dv.descuento_unitario, 0) * dv.cantidad'
+          : '0';
+      const promotionName = hasAppliedPromotion ? 'pr.nombre' : 'NULL';
       const [items] = await pool.query(
         `SELECT dv.id_producto, dv.id_talla, dv.cantidad, dv.precio_unitario,
                 ${itemDiscount} AS descuento,
+                ${promotionName} AS promocion_nombre,
                 COALESCE(${productName}, 'Producto') AS nombre,
                 ${hasUnit ? "COALESCE(p.unidad_medida, 'UNIDAD')" : "'UNIDAD'"} AS unidad_medida,
                 t.nombre AS nombre_talla
          FROM detalleventa dv
          LEFT JOIN productos p ON p.id_producto = dv.id_producto
          LEFT JOIN tallas t ON t.id_talla = dv.id_talla
+         ${hasAppliedPromotion ? 'LEFT JOIN promociones pr ON pr.id_promocion = dv.id_promocion_aplicada' : ''}
          WHERE dv.id_venta = ?
          ORDER BY dv.id_detalle`,
         [idVenta]
@@ -317,6 +326,7 @@ function registerLicenciasRoutes(app, { pool, requiereRol, isCajaMayorRequest, g
       }
 
       const totalUsd = Number(ventaRow.total_venta) || 0;
+      const descuentosUsd = items.reduce((sum, item) => sum + (Number(item.descuento) || 0), 0);
       const subtotalUsd = ventaRow.monto_subtotal != null ? Number(ventaRow.monto_subtotal) : NaN;
       const montoIvaUsd = Number(ventaRow.monto_iva) || 0;
       const baseNetaUsd = Math.max(0, totalUsd - montoIvaUsd);
@@ -338,9 +348,11 @@ function registerLicenciasRoutes(app, { pool, requiereRol, isCajaMayorRequest, g
           cantidad: Number(item.cantidad) || 0,
           precio_unitario: Number(item.precio_unitario) || 0,
           descuento: Number(item.descuento) || 0,
+          promocion_nombre: item.promocion_nombre || '',
           nombre: item.nombre
         })),
         total_usd: totalUsd,
+        descuentos_usd: descuentosUsd,
         total_bs: totalBsPagado || roundBs(tasa > 0 ? totalUsd * tasa : totalUsd),
         subtotal_usd: Number.isFinite(subtotalUsd) ? subtotalUsd : baseNetaUsd,
         subtotal_bs: roundBs(tasa > 0 ? (Number.isFinite(subtotalUsd) ? subtotalUsd : baseNetaUsd) * tasa : 0),

@@ -243,6 +243,10 @@
     const totalBs = roundBsEntero(venta.total_bs != null ? venta.total_bs : (tasa > 0 ? totalUsd * tasa : totalUsd));
     const subUsd = Number(venta.subtotal_usd != null ? venta.subtotal_usd : totalUsd) || 0;
     const subBs = roundBsEntero(venta.subtotal_bs != null ? venta.subtotal_bs : (tasa > 0 ? subUsd * tasa : subUsd));
+    const descuentosUsd = Number(venta.descuentos_usd != null
+      ? venta.descuentos_usd
+      : items.reduce((sum, item) => sum + (Number(item.descuento) || 0), 0)) || 0;
+    const descuentosBs = roundBsEntero(descuentosUsd * (tasa || 0));
     const ivaActivo = !!(venta.iva_activo || Number(venta.monto_iva_usd || venta.monto_iva || 0) > 0);
     const ivaPct = Number(venta.iva_porcentaje || 0) || 0;
     const baseUsd = Number(venta.base_neta_usd != null ? venta.base_neta_usd : (totalUsd - Number(venta.monto_iva_usd || 0))) || 0;
@@ -291,18 +295,27 @@
       const name = stripAccents(nombreItemImpresion(it));
       const valor = valorLineaBs(it, tasa);
       lines.push(pad(cant, itemCantWidth) + pad(name, itemNameWidth) + pad(money(valor), colVal, true) + '\n');
+      if (Number(it.descuento) > 0) {
+        const promoName = String(it.promocion_nombre || '').trim();
+        lines.push(pad('', itemCantWidth) + pad(stripAccents(
+          `${promoName ? promoName + ' - ' : ''}Descuento: -$${moneyUsd(it.descuento)}`
+        ), itemNameWidth + colVal) + '\n');
+      }
     });
 
     let subBsEsc = 0;
     items.forEach((it) => { subBsEsc += Number(valorLineaBs(it, tasa)) || 0; });
     const subBsPrintEsc = subBsEsc > 0 ? subBsEsc : subBs;
+    const subBsGrossEsc = subBsPrintEsc + descuentosBs;
     const totalBsPrintEsc = totalBs || (subBsPrintEsc + (ivaActivo ? ivaBs : 0));
     lines.push(sepLine(chars));
+    lines.push(pad('SUBTOTAL', colLabel) + pad(money(subBsGrossEsc), colVal, true) + '\n');
+    if (descuentosUsd > 0) {
+      lines.push(pad('Descuentos promo.', colLabel) + pad(`-${money(descuentosBs)}`, colVal, true) + '\n');
+    }
     if (ivaActivo) {
       lines.push(pad('Base imponible', colLabel) + pad(money(baseBs > 0 ? baseBs : subBsPrintEsc), colVal, true) + '\n');
       lines.push(pad('I.V.A.', colLabel) + pad(money(ivaBs), colVal, true) + '\n');
-    } else {
-      lines.push(pad('SUBTOTAL', colLabel) + pad(money(subBsPrintEsc), colVal, true) + '\n');
     }
     lines.push(ESC + '!' + '\x08');
     lines.push(pad('Total', colLabel) + pad(money(totalBsPrintEsc), colVal, true) + '\n');
@@ -363,6 +376,10 @@
     const totalBs = roundBsEntero(venta.total_bs != null ? venta.total_bs : (tasa > 0 ? totalUsd * tasa : totalUsd));
     const subUsd = Number(venta.subtotal_usd != null ? venta.subtotal_usd : totalUsd) || 0;
     const subBs = roundBsEntero(venta.subtotal_bs != null ? venta.subtotal_bs : (tasa > 0 ? subUsd * tasa : subUsd));
+    const descuentosUsd = Number(venta.descuentos_usd != null
+      ? venta.descuentos_usd
+      : items.reduce((sum, item) => sum + (Number(item.descuento) || 0), 0)) || 0;
+    const descuentosBs = roundBsEntero(descuentosUsd * (tasa || 0));
     const ivaActivo = !!(venta.iva_activo || Number(venta.monto_iva_usd || venta.monto_iva || 0) > 0);
     const ivaPct = Number(venta.iva_porcentaje || 0) || 0;
     const baseUsd = Number(venta.base_neta_usd != null ? venta.base_neta_usd : (totalUsd - Number(venta.monto_iva_usd || 0))) || 0;
@@ -375,13 +392,19 @@
     const rows = items.map((it) => {
       const cant = formatCantidadImpresion(it);
       const valor = valorLineaBs(it, tasa);
-      return `<tr><td class="ct" style="width:${itemCantPercent}%">${escapeHtml(cant)}</td><td>${escapeHtml(nombreItemImpresion(it))}</td><td class="r">${money(valor)}</td></tr>`;
+      const promoName = String(it.promocion_nombre || '').trim();
+      const discount = Number(it.descuento) || 0;
+      const promo = discount > 0
+        ? `<small class="promo">${promoName ? `${escapeHtml(promoName)} · ` : ''}Descuento: -$${moneyUsd(discount)}</small>`
+        : '';
+      return `<tr><td class="ct" style="width:${itemCantPercent}%">${escapeHtml(cant)}</td><td>${escapeHtml(nombreItemImpresion(it))}${promo}</td><td class="r">${money(valor)}</td></tr>`;
     }).join('');
 
     // Recalcular subtotal desde líneas (montos exactos en Bs)
     let subBsCalc = 0;
     items.forEach((it) => { subBsCalc += Number(valorLineaBs(it, tasa)) || 0; });
     const subBsPrint = subBsCalc > 0 ? subBsCalc : subBs;
+    const subBsGrossPrint = subBsPrint + descuentosBs;
     const totalBsPrint = totalBs || (subBsPrint + (ivaActivo ? ivaBs : 0));
 
     return `<!DOCTYPE html><html><head><meta charset="utf-8">
@@ -425,6 +448,7 @@
   .r { text-align: right; white-space: nowrap; overflow: visible; padding-right: 1px; }
   .tot { font-size: ${layout.totPx}px; font-weight: 900; }
   .title { font-size: ${layout.titlePx}px; font-weight: 900; line-height: 1.15; word-break: break-word; }
+  .promo { display: block; font-size: ${Math.max(8, layout.fontPx - 2)}px; }
 </style></head><body>
   <div class="c title">${escapeHtml(emp.nombre)}</div>
   <div class="c">${escapeHtml(emp.rif)}</div>
@@ -446,10 +470,12 @@
   </table>
   <div class="dash"></div>
   <table>
+    <tr><td>SUBTOTAL</td><td class="r">${money(subBsGrossPrint)}</td></tr>
+    ${descuentosUsd > 0 ? `<tr><td>Descuentos promo.</td><td class="r">-${money(descuentosBs)}</td></tr>` : ''}
     ${ivaActivo
       ? `<tr><td>Base imponible</td><td class="r">${money(baseBs > 0 ? baseBs : subBsPrint)}</td></tr>
          <tr><td>I.V.A.</td><td class="r">${money(ivaBs)}</td></tr>`
-      : `<tr><td>SUBTOTAL</td><td class="r">${money(subBsPrint)}</td></tr>`}
+      : ''}
     <tr class="tot"><td>Total</td><td class="r">${money(totalBsPrint)}</td></tr>
   </table>
   <div class="hr"></div>

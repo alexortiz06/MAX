@@ -26,6 +26,13 @@
     }[char]));
   }
 
+  function normalizeSearchText(value) {
+    return String(value == null ? '' : value)
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLocaleLowerCase('es-VE');
+  }
+
   function roundMoney(value) {
     return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
   }
@@ -147,19 +154,30 @@
   function renderTable() {
     const container = document.getElementById('controlPreciosTabla');
     if (!container) return;
+    const searchInput = document.getElementById('controlPreciosBuscar');
+    const searchText = normalizeSearchText(searchInput && searchInput.value.trim());
+    const isSearching = searchText.length > 0;
     const categoryIndex = state.categorias.findIndex(
       (category) => Number(category.id_categoria) === Number(state.categoriaSeleccionada)
     );
     const category = state.categorias[categoryIndex];
-    if (!category) {
+    if (!category && !isSearching) {
       container.innerHTML = '<div class="admin-card">No hay categorías registradas.</div>';
       return;
     }
 
-    const color = colorForCategory(categoryIndex);
-    const products = state.productos.filter(
-      (product) => Number(product.id_categoria) === Number(category.id_categoria)
-    );
+    const color = colorForCategory(Math.max(categoryIndex, 0));
+    const categoryProducts = category
+      ? state.productos.filter((product) => Number(product.id_categoria) === Number(category.id_categoria))
+      : [];
+    const products = isSearching
+      ? state.productos.filter((product) =>
+        [product.nombre, product.marca].some((value) => normalizeSearchText(value).includes(searchText))
+      )
+      : categoryProducts;
+    const tableTitle = isSearching
+      ? `Resultados para “${searchInput.value.trim()}”`
+      : category.nombre;
     const rows = products.map((product) => {
       const name = escapeHtml(product.nombre);
       const brand = String(product.marca || '').trim();
@@ -178,14 +196,14 @@
     }).join('');
 
     container.innerHTML = `<section id="priceCategoryTable" class="price-control-table-card" style="--category-color:${color}" role="tabpanel">
-      <div class="price-control-category-head"><h4>${escapeHtml(category.nombre)}</h4><span>${products.length} producto(s)</span></div>
+      <div class="price-control-category-head"><h4>${escapeHtml(tableTitle)}</h4><span>${products.length} producto(s)</span></div>
       <div class="price-control-table-wrap">
         <table class="price-control-table">
           <thead><tr>
             <th>Producto</th><th>Costo Inicial ($)</th><th>% Ganancias</th><th>Costo Venta ($)</th>
             <th>Costo Inicial en Bolívares</th><th>Costo Venta en Bolívares</th><th>Ganancias $</th><th>Ganancias Bolívares</th>
           </tr></thead>
-          <tbody>${rows || '<tr><td class="price-control-empty" colspan="8">Esta categoría no tiene productos.</td></tr>'}</tbody>
+          <tbody>${rows || `<tr><td class="price-control-empty" colspan="8">${isSearching ? 'No se encontraron productos con esa búsqueda.' : 'Esta categoría no tiene productos.'}</td></tr>`}</tbody>
         </table>
       </div>
     </section>`;
@@ -247,8 +265,6 @@
   }
 
   async function load() {
-    const refresh = document.getElementById('btnActualizarControlPrecios');
-    if (refresh) refresh.disabled = true;
     setStatus('Cargando productos y categorías…');
     try {
       const response = await fetch('/api/control-precios', { credentials: 'include' });
@@ -271,8 +287,6 @@
       }
     } catch (error) {
       setStatus(error.message || 'No se pudo cargar el control de precios.', 'error');
-    } finally {
-      if (refresh) refresh.disabled = false;
     }
   }
 
@@ -281,13 +295,14 @@
     state.initialized = true;
     const categories = document.getElementById('controlPreciosCategorias');
     const table = document.getElementById('controlPreciosTabla');
-    const refresh = document.getElementById('btnActualizarControlPrecios');
+    const search = document.getElementById('controlPreciosBuscar');
     categories?.addEventListener('click', (event) => {
       const button = event.target.closest('[data-category-id]');
       if (!button) return;
       state.categoriaSeleccionada = Number(button.dataset.categoryId);
       render();
     });
+    search?.addEventListener('input', renderTable);
     table?.addEventListener('input', (event) => {
       const row = event.target.closest('.price-control-row');
       if (row) renderRow(row);
@@ -296,7 +311,6 @@
       const row = event.target.closest('.price-control-row');
       if (row && event.target.matches('[data-edit-field]')) saveRow(row);
     });
-    refresh?.addEventListener('click', load);
     ensureRateStream();
   }
 

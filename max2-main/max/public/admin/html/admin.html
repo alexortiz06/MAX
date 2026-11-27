@@ -10,7 +10,7 @@
     <link rel="apple-touch-icon" href="/imagen/images.png"/>
     <title>MAX — Administración</title>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Outfit:wght@600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="admin.css?v=228">
+    <link rel="stylesheet" href="admin.css?v=230">
     <script src="/setup-edition.js"></script>
     <script src="max-theme.js"></script>
     <script src="max-ui-dialogs.js?v=209"></script>
@@ -1493,13 +1493,19 @@
                         <h3>Control de precios y ganancias</h3>
                         <p class="admin-page-sub">Edita el costo inicial y el porcentaje de ganancia. El precio de venta del producto se actualizará automáticamente.</p>
                     </div>
-                    <button type="button" class="btn secondary" id="btnActualizarControlPrecios">Actualizar</button>
                 </div>
                 <div class="price-control-summary">
                     <span id="controlPreciosTasa">Cargando tasa del sistema…</span>
                     <span>Los montos en bolívares usan el redondeo entero de MAX.</span>
                 </div>
                 <div id="controlPreciosEstado" class="price-control-status" role="status" aria-live="polite"></div>
+                <div class="price-control-search-row">
+                    <label class="price-control-search" for="controlPreciosBuscar">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 4.2 4.2"></path></svg>
+                        <input id="controlPreciosBuscar" type="search" autocomplete="off" placeholder="Buscar producto por nombre o marca…" aria-label="Buscar producto por nombre o marca">
+                    </label>
+                    <span class="price-control-search-hint">Busca en todas las categorías</span>
+                </div>
                 <div id="controlPreciosCategorias" class="price-control-tabs" role="tablist" aria-label="Categorías de productos"></div>
                 <div id="controlPreciosTabla" class="price-control-content">
                     <div class="admin-card">Selecciona una categoría para ver sus productos.</div>
@@ -1932,11 +1938,14 @@
                 <div class="admin-card" id="contaIngresosBlock">
                     <div class="admin-card-title-row">
                         <h4 class="admin-card-title">Ingresos por ventas</h4>
-                        <select id="selectPeriodoIngresos" class="input" style="width:auto;">
-                            <option value="mes">Mes Actual</option>
-                            <option value="trimestre">Trimestre</option>
-                            <option value="anual">Año Actual</option>
-                        </select>
+                        <div class="conta-actions">
+                            <select id="selectPeriodoIngresos" class="input" style="width:auto;">
+                                <option value="mes">Mes Actual</option>
+                                <option value="trimestre">Trimestre</option>
+                                <option value="anual">Año Actual</option>
+                            </select>
+                            <button type="button" class="btn secondary" id="btnExportarIngresosExcel">Descargar Excel</button>
+                        </div>
                     </div>
                     <div id="tablaIngresos" class="admin-table-wrap">
                         <table class="admin-table">
@@ -1957,7 +1966,10 @@
                 <div class="admin-card">
                     <div class="admin-card-title-row">
                         <h4 class="admin-card-title">Pagos a proveedores (libro)</h4>
-                        <button type="button" class="btn secondary" onclick="switchTab('cuentas_pagar'); return false;">Abrir libro proveedores</button>
+                        <div class="conta-actions">
+                            <button type="button" class="btn secondary" id="btnExportarPagosExcel">Descargar Excel</button>
+                            <button type="button" class="btn secondary" onclick="switchTab('cuentas_pagar'); return false;">Abrir libro proveedores</button>
+                        </div>
                     </div>
                     <div id="tablaPagosProveedores" class="admin-table-wrap">
                         <table class="admin-table">
@@ -1995,6 +2007,7 @@
                     <select id="selectLibroProveedor" class="input" onchange="cargarLibroProveedor()">
                         <option value="">— Seleccione un proveedor —</option>
                     </select>
+                    <button type="button" class="btn secondary" id="btnExportarLibroProveedorExcel" disabled>Descargar Excel</button>
                 </div>
 
                 <div class="libro-contable" id="libroProveedorWrap">
@@ -2093,12 +2106,30 @@
                 </div>
                 <div class="admin-stack">
                     <div class="admin-card">
-                        <h4 class="admin-card-title">Movimientos de caja</h4>
-                        <div class="list-search">
-                            <input id="buscarMovimientoCaja" placeholder="Buscar movimientos..." class="input" type="text">
+                        <div class="admin-card-title-row">
+                            <h4 class="admin-card-title">Movimientos de caja</h4>
+                            <button type="button" class="btn secondary" id="btnExportarCajaExcel">Descargar Excel</button>
                         </div>
-                        <div id="listaMovimientosCaja" class="list">
-                            <div class="item">Cargando movimientos...</div>
+                        <div class="conta-caja-toolbar">
+                            <input id="buscarMovimientoCaja" placeholder="Buscar por tipo, descripción, referencia o usuario…" class="input" type="search" autocomplete="off">
+                            <span id="movimientosCajaCount" class="conta-record-count"></span>
+                        </div>
+                        <div id="listaMovimientosCaja" class="admin-table-wrap conta-caja-wrap">
+                            <table class="admin-table conta-caja-table">
+                                <thead>
+                                    <tr>
+                                        <th>Fecha</th>
+                                        <th>Tipo</th>
+                                        <th>Descripción</th>
+                                        <th>Referencia</th>
+                                        <th>Usuario</th>
+                                        <th class="num">Monto</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="tbodyMovimientosCaja">
+                                    <tr><td colspan="6" class="conta-table-message">Cargando movimientos…</td></tr>
+                                </tbody>
+                            </table>
                         </div>
                     </div>
                 </div>
@@ -2256,12 +2287,12 @@
     <script src="tasa-dolar-ui.js?v=201"></script>
     <script src="cliente.js?v=220"></script>
     <script src="etiquetas-precio.js?v=211"></script>
-    <script src="control-precios.js?v=2"></script>
-    <script src="admin-funcionalidades.js?v=214"></script>
+    <script src="control-precios.js?v=3"></script>
+    <script src="admin-funcionalidades.js?v=215"></script>
     <script src="fugas.js?v=311"></script>
     <script src="reportes.js?v=208"></script>
     <script src="reportes-hub.js?v=211"></script>
-    <script src="caja-impresora.js?v=222"></script>
+    <script src="caja-impresora.js?v=224"></script>
     <script src="comercial-admin.js?v=220"></script>
     <script src="copias.js?v=2"></script>
     <script src="admin-user-menu.js?v=208"></script>

@@ -1744,6 +1744,7 @@ function abrirDesglosePagoInner() {
       precio_unitario: it.precio_unitario,
       precio_unitario_bs: lt.unitBs || it.precio_unitario_bs || 0,
       descuento: desc,
+      promocion_nombre: calc.promo ? calc.promo.nombre : '',
       nombre: `${p ? (p.nombre || '') : 'Producto'}${talla ? ' / ' + talla.nombre : ''}${it.fraccion_label ? ' (' + it.fraccion_label + ')' : ''}`.trim(),
       unidad_medida: it.unidad_medida || (p && p.unidad_medida) || 'UNIDAD',
       fraccion_label: it.fraccion_label || null,
@@ -1792,12 +1793,15 @@ function abrirDesglosePagoInner() {
     ].filter(Boolean).join(' · ');
   }
   const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  setTxt('posPagoDescuentoUsd', '$' + fmtVe(pagoState.descuentosUsd));
   setTxt('posPagoBaseUsd', fmtVe(ivaCalc.neto));
   setTxt('posPagoIvaUsd', fmtVe(ivaCalc.iva));
   setTxt('posPagoTotalUsd', fmtVe(totalUsd));
   setTxt('posPagoTotalBs', fmtBs(totalBs));
   const ivaWrap = document.getElementById('posPagoIvaWrap');
   const ivaLabel = document.getElementById('posPagoIvaLabel');
+  const discountWrap = document.getElementById('posPagoDescuentoWrap');
+  if (discountWrap) discountWrap.style.display = pagoState.descuentosUsd > 0 ? '' : 'none';
   if (ivaWrap) ivaWrap.style.display = ivaCalc.activo ? '' : 'none';
   if (ivaLabel) ivaLabel.textContent = ivaCalc.activo ? 'I.V.A.' : 'IVA';
 
@@ -1918,6 +1922,7 @@ async function confirmarPagoYRegistrar() {
       total_usd: totalUsd,
       total_bs: Number(pagoState.totalBs != null ? pagoState.totalBs : roundBsPos(tasa > 0 ? totalUsd * tasa : totalUsd)),
       subtotal_usd: subtotalUsd,
+      descuentos_usd: Number(data.descuentos != null ? data.descuentos : descuentosUsd),
       subtotal_bs: Number(pagoState.subtotalBs != null ? pagoState.subtotalBs : roundBsPos(tasa > 0 ? subtotalUsd * tasa : subtotalUsd)),
       base_neta_usd: baseNeta,
       base_neta_bs: Number(pagoState.baseNetaBs != null ? pagoState.baseNetaBs : roundBsPos(tasa > 0 ? baseNeta * tasa : baseNeta)),
