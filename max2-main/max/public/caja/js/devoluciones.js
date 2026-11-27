@@ -38,6 +38,14 @@
     return '$' + Number(n || 0).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
 
+  function calcRefundAmount(precioBase, ivaPct, devuelta, cantidad) {
+    const baseAnterior = Math.round(precioBase * devuelta * 100) / 100;
+    const baseAcumulada = Math.round(precioBase * (devuelta + cantidad) * 100) / 100;
+    const ivaAnterior = Math.round(baseAnterior * ivaPct) / 100;
+    const ivaAcumulado = Math.round(baseAcumulada * ivaPct) / 100;
+    return (baseAcumulada - baseAnterior) + (ivaAcumulado - ivaAnterior);
+  }
+
   function fmtQty(n) {
     const x = Number(n);
     if (!Number.isFinite(x)) return '0';
@@ -110,9 +118,11 @@
         if (!input) return;
         const line = input.closest('.dev-line');
         const preview = line && line.querySelector('.dev-refund');
-        const precio = Number(input.getAttribute('data-precio') || 0);
+        const precioBase = Number(input.getAttribute('data-base') || 0);
+        const ivaPct = Number(input.getAttribute('data-iva') || 0);
+        const devuelta = Number(input.getAttribute('data-returned') || 0);
         const qty = Number(input.value || 0);
-        if (preview) preview.textContent = fmtMoney(Math.max(0, precio * qty));
+        if (preview) preview.textContent = fmtMoney(Math.max(0, calcRefundAmount(precioBase, ivaPct, devuelta, qty)));
       });
     }
   }
@@ -206,24 +216,30 @@
         const lineas = detalles.length
           ? detalles.map((det) => {
               const disponible = Number(det.disponible || 0);
-              const precio = Number(det.precio_neto || det.precio_unitario || 0);
+              const precioBase = Number(det.precio_neto != null ? det.precio_neto : det.precio_unitario || 0);
+              const ivaPct = Math.max(0, Number(venta.iva_porcentaje || 0));
+              const precio = Math.round((precioBase * (1 + ivaPct / 100) + Number.EPSILON) * 100) / 100;
               const unidad = det.unidad_medida || 'UNIDAD';
               const talla = det.nombre_talla && det.nombre_talla !== '-' ? ` · Talla ${escapeHtml(det.nombre_talla)}` : '';
               const can = disponible > 0 && tiempoOk;
               const step = Math.abs(disponible - Math.round(disponible)) > 1e-9 ? '0.000001' : '1';
               const qtyVal = disponible > 0 ? fmtQty(disponible) : '1';
-              const refund = fmtMoney(precio * (disponible > 0 ? disponible : 0));
+              const devuelta = Number(det.devuelta || 0);
+              const refund = fmtMoney(calcRefundAmount(precioBase, ivaPct, devuelta, disponible > 0 ? disponible : 0));
+              const precioLabel = ivaPct > 0
+                ? `${fmtMoney(precioBase)} base + IVA ${ivaPct}% · ${fmtMoney(precio)} c/u`
+                : `${fmtMoney(precio)} c/u`;
               return `<div class="dev-line ${can ? '' : 'is-off'}">
                 <div>
                   <div class="dev-line-name">${escapeHtml(det.nombre_producto || 'Producto')}</div>
-                  <div class="dev-line-meta">Vendidas ${fmtQtyLabel(det.cantidad, unidad)}${talla} · Disponibles ${fmtQtyLabel(disponible, unidad)} · ${fmtMoney(precio)} c/u</div>
+                  <div class="dev-line-meta">Vendidas ${fmtQtyLabel(det.cantidad, unidad)}${talla} · Disponibles ${fmtQtyLabel(disponible, unidad)} · ${precioLabel}</div>
                 </div>
                 <div class="dev-line-actions">
                   <div class="dev-refund-box">
                     <span>Reembolso</span>
                     <strong class="dev-refund">${can ? refund : '—'}</strong>
                   </div>
-                  <input class="dev-qty" id="devQty-${det.id_detalle}" type="number" min="${step}" max="${disponible || 1}" step="${step}" value="${qtyVal}" data-precio="${precio}" ${can ? '' : 'disabled'}>
+                  <input class="dev-qty" id="devQty-${det.id_detalle}" type="number" min="${step}" max="${disponible || 1}" step="${step}" value="${qtyVal}" data-base="${precioBase}" data-iva="${ivaPct}" data-returned="${devuelta}" ${can ? '' : 'disabled'}>
                   <label class="dev-refund-method-wrap">
                     <span>Forma de reembolso</span>
                     <select class="dev-refund-method" aria-label="Forma de reembolso" ${can ? '' : 'disabled'}>

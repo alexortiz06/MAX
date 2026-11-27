@@ -1989,13 +1989,16 @@ app.put('/api/admin/config/iva', requiereRol('administrador'), async (req, res) 
 app.get('/api/devoluciones/venta', requiereRol('cualquiera'), async (req, res) => {
   try {
     await ensureDevolucionesSchema(pool);
+    const hasIvaPct = await columnExists(pool, 'ventas', 'iva_porcentaje');
     const id_venta = req.query.id_venta ? Number(req.query.id_venta) : null;
     if (!id_venta || !Number.isFinite(id_venta) || id_venta <= 0) {
       return res.json({ ok: false, ventas: [], error: 'Número de venta inválido' });
     }
 
     const [ventasRows] = await pool.query(
-      `SELECT id_venta, fecha_hora, total_venta, tipo_pago, id_cliente FROM ventas WHERE id_venta = ? LIMIT 1`,
+      `SELECT id_venta, fecha_hora, total_venta, tipo_pago, id_cliente,
+              ${hasIvaPct ? 'COALESCE(iva_porcentaje, 0)' : '0'} AS iva_porcentaje
+       FROM ventas WHERE id_venta = ? LIMIT 1`,
       [id_venta]
     );
     if (!ventasRows || ventasRows.length === 0) {
@@ -2121,7 +2124,14 @@ app.post('/api/devoluciones', requiereRol('cualquiera'), async (req, res) => {
     }
     if (!detalle) { await conn.rollback(); conn.release(); return res.status(404).json({ ok: false, error: 'Producto de la venta no encontrado' }); }
 
-    const [[ventaRow]] = await conn.query('SELECT fecha_hora FROM ventas WHERE id_venta = ? LIMIT 1', [detalle.id_venta]);
+    const hasIvaPct = await columnExists(conn, 'ventas', 'iva_porcentaje');
+    const hasMontoIva = await columnExists(conn, 'ventas', 'monto_iva');
+    const [[ventaRow]] = await conn.query(
+      `SELECT fecha_hora,
+              ${hasIvaPct ? 'COALESCE(iva_porcentaje, 0)' : '0'} AS iva_porcentaje
+       FROM ventas WHERE id_venta = ? LIMIT 1`,
+      [detalle.id_venta]
+    );
     if (ventaRow && ventaRow.fecha_hora) {
       const horas = (Date.now() - new Date(ventaRow.fecha_hora).getTime()) / (1000 * 60 * 60);
       if (Number.isFinite(horas) && horas > 48) {
@@ -2141,7 +2151,14 @@ app.post('/api/devoluciones', requiereRol('cualquiera'), async (req, res) => {
     const precioUnit = Number(detalle.precio_unitario || 0);
     const descUnit = detalle.descuento_unitario != null ? Number(detalle.descuento_unitario || 0) : 0;
     const precioNeto = Math.max(0, precioUnit - descUnit);
-    const montoReembolso = Math.round(precioNeto * cant * 100) / 100;
+    const ivaPorcentaje = Math.max(0, Number(ventaRow && ventaRow.iva_porcentaje || 0));
+    const montoBaseAnterior = Math.round(precioNeto * devuelta * 100) / 100;
+    const montoBaseAcumulado = Math.round(precioNeto * (devuelta + cant) * 100) / 100;
+    const montoBaseReembolso = montoBaseAcumulado - montoBaseAnterior;
+    const montoIvaAnterior = Math.round(montoBaseAnterior * ivaPorcentaje) / 100;
+    const montoIvaAcumulado = Math.round(montoBaseAcumulado * ivaPorcentaje) / 100;
+    const montoIvaReembolso = montoIvaAcumulado - montoIvaAnterior;
+    const montoReembolso = montoBaseReembolso + montoIvaReembolso;
     const montoReembolsoBs = Math.round(montoReembolso * tasaDolar);
 
     await conn.query(
@@ -2156,7 +2173,17 @@ app.post('/api/devoluciones', requiereRol('cualquiera'), async (req, res) => {
       }
     }
     await conn.query('UPDATE productos SET inventario = inventario + ? WHERE id_producto = ?', [cant, detalle.id_producto]);
-    await conn.query('UPDATE ventas SET total_venta = GREATEST(0, total_venta - ?) WHERE id_venta = ?', [montoReembolso, detalle.id_venta]);
+    const ventaActualizaciones = ['total_venta = GREATEST(0, total_venta - ?)'];
+    const ventaParametros = [montoReembolso];
+    if (hasMontoIva) {
+      ventaActualizaciones.push('monto_iva = GREATEST(0, monto_iva - ?)');
+      ventaParametros.push(montoIvaReembolso);
+    }
+    ventaParametros.push(detalle.id_venta);
+    await conn.query(
+      `UPDATE ventas SET ${ventaActualizaciones.join(', ')} WHERE id_venta = ?`,
+      ventaParametros
+    );
 
     await conn.commit();
     conn.release();
