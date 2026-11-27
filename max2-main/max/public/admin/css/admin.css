@@ -3887,8 +3887,8 @@ body.max-mobile-view #reportesPanel .rpt-header-actions {
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-  width: min(96vw, 1700px);
-  max-width: 1700px;
+  width: min(98vw, 1900px);
+  max-width: 1900px;
   height: calc(100vh - 24px);
   max-height: calc(100vh - 24px);
   overflow-x: hidden;
