@@ -337,7 +337,10 @@ function getUpdateFeedOptions() {
 function setupAutoUpdater() {
   if (isDev) return;
   const feed = getUpdateFeedOptions();
-  if (!feed) return;
+  if (!feed) {
+    log('Actualizaciones remotas desactivadas: configura electron/update-config.js');
+    return;
+  }
 
   let autoUpdater;
   try {
@@ -362,9 +365,12 @@ function setupAutoUpdater() {
     log('Actualización descargada', ver || '(versión desconocida)', '- se instalará al cerrar MAX.');
   });
 
-  setTimeout(() => {
+  const checkForUpdates = () => {
     autoUpdater.checkForUpdates().catch((e) => log('checkForUpdates', e.message));
-  }, 10000);
+  };
+
+  setTimeout(checkForUpdates, 10000);
+  setInterval(checkForUpdates, 6 * 60 * 60 * 1000);
 }
 
 async function boot() {

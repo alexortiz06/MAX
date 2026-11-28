@@ -6,7 +6,7 @@
   "author": "MAX",
   "repository": {
     "type": "git",
-    "url": "https://github.com/frankUCLA/MAX2.git"
+    "url": "https://github.com/alexortiz06/MAX.git"
   },
   "scripts": {
     "start": "node servidor/servidor.js",

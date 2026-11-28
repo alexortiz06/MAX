@@ -72,6 +72,26 @@ Cuando el cliente abra MAX con internet, se actualiza solo.
 
 
 --------------------------------------------------------------------------------
+FORMA AUTOMATICA DESDE ESTA VERSION
+--------------------------------------------------------------------------------
+
+Desde tu oficina o casa, abre una terminal en max2-main\max y ejecuta:
+
+   Publicar-actualizacion.bat
+
+El script:
+
+1. Sube automaticamente la version de package.json.
+2. Crea el commit de release.
+3. Crea la etiqueta vX.Y.Z.
+4. Envia el cambio a GitHub.
+5. GitHub Actions genera el MAX-Setup y publica el Release.
+
+Las PCs con MAX instalado revisan GitHub cada vez que abren la app y cada
+6 horas. Descargan el instalador automaticamente y lo aplican al cerrar MAX.
+
+
+--------------------------------------------------------------------------------
 IMPORTANTE
 --------------------------------------------------------------------------------
 
