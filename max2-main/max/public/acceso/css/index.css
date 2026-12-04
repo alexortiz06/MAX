@@ -1,152 +1,278 @@
-/* MAX — Login */
+/*
+  MAX — Pantalla de acceso
+  ------------------------
+  Sin imágenes: fondo oscuro con un resplandor del color del tema (max-theme.js
+  ajusta --primary) y una cuadrícula fina hecha solo con CSS.
+
+  Ojo: cliente.js vuelve a pintar el interior de #loginSection (formulario normal,
+  "Configura el administrador" y "Sesión activa", esta con estilos en línea),
+  por eso las reglas apuntan a clases (.field, .btn, .msg, .login-sub) y no a
+  la estructura exacta. Los mensajes de estado reciben su color desde el JS
+  (rojo, verde, azul, ámbar); aquí solo se les da el fondo que les corresponde.
+*/
+
 :root {
-  --max-ink: #0b1220;
   --primary: #2563eb;
   --primary-dark: #1d4ed8;
+  --primary-light: #3b82f6;
   --max-teal: var(--primary);
   --max-teal-dark: var(--primary-dark);
-  --max-surface: #ffffff;
-  --max-muted: #64748b;
-  --max-border: #e2e8f0;
-  --font: 'DM Sans', system-ui, sans-serif;
-  --font-brand: 'Outfit', 'DM Sans', sans-serif;
+
+  --ink: #0f141b;
+  --muted: #667085;
+  --line: #d0d5dd;
+  --ring: color-mix(in srgb, var(--primary) 20%, transparent);
+
+  --font: 'DM Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-brand: 'Outfit', 'DM Sans', system-ui, sans-serif;
 }
 
 * { box-sizing: border-box; }
 
+/* ───────── Fondo ───────── */
 body {
-  font-family: var(--font);
-  margin: 0;
-  min-height: 100vh;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  background:
-    radial-gradient(1200px 600px at 10% -10%, rgba(37, 99, 235, 0.35), transparent 55%),
-    radial-gradient(900px 500px at 100% 100%, rgba(29, 78, 216, 0.25), transparent 50%),
-    linear-gradient(160deg, #071018 0%, #0f172a 45%, #134e4a 100%);
-  padding: 20px;
-}
-
-.container {
-  display: flex;
-  width: 920px;
-  max-width: 96%;
-  min-height: 520px;
-  background: var(--max-surface);
-  border-radius: 18px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
-  overflow: hidden;
-}
-
-.login-brand {
-  flex: 1.15;
-  background: #1d4ed8;
-  color: #fff;
-  display: flex;
-  align-items: stretch;
-  justify-content: stretch;
-  padding: 0;
   position: relative;
-  overflow: hidden;
+  min-height: 100vh;
+  min-height: 100dvh;
+  margin: 0;
+  padding: 24px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow-x: hidden;
+  background: #0b0f15;
+  color: var(--ink);
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
 }
 
-.login-brand-img {
+/* Resplandor con el color del tema */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(720px 440px at 50% -10%, color-mix(in srgb, var(--primary) 36%, transparent), transparent 70%),
+    radial-gradient(520px 360px at 105% 105%, color-mix(in srgb, var(--primary) 16%, transparent), transparent 70%);
+}
+
+/* Cuadrícula fina que se desvanece hacia los bordes */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-size: 44px 44px;
+  background-position: center top;
+  -webkit-mask-image: radial-gradient(ellipse 72% 62% at 50% 38%, #000 15%, transparent 75%);
+  mask-image: radial-gradient(ellipse 72% 62% at 50% 38%, #000 15%, transparent 75%);
+}
+
+/* ───────── Tarjeta ───────── */
+.container {
+  position: relative;
+  z-index: 1;
   width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center;
-  display: block;
+  max-width: 420px;
+  display: flex;
+  flex-direction: column;
+  animation: loginIn 0.45s cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
+}
+@keyframes loginIn {
+  from { opacity: 0; transform: translateY(10px); }
 }
 
 main.card {
-  flex: 1;
-  background: var(--max-surface);
-  padding: 48px 40px;
+  padding: 34px 36px 32px;
+  background: #fff;
+  border-radius: 20px;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.07),
+    0 34px 80px -26px rgba(0, 0, 0, 0.75);
+}
+
+/* ───────── Marca (texto, sin imagen) ───────── */
+.login-logo {
   display: flex;
-  flex-direction: column;
-  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 26px;
+  padding-bottom: 22px;
+  border-bottom: 1px solid #eef0f4;
+}
+.login-logo-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  background: var(--primary);
+  color: #fff;
+  font: 700 0.95rem/1 var(--font-brand);
+  letter-spacing: 0.03em;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.2),
+    0 8px 16px -6px color-mix(in srgb, var(--primary) 65%, transparent);
+}
+.login-logo-text strong {
+  display: block;
+  font: 700 1.25rem/1 var(--font-brand);
+  letter-spacing: 0.09em;
+  color: var(--ink);
+}
+.login-logo-text small {
+  display: block;
+  margin-top: 5px;
+  font-size: 0.64rem;
+  font-weight: 600;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--muted);
 }
 
+/* ───────── Contenido ───────── */
 .section h2 {
-  font-family: var(--font-brand);
-  font-size: 1.75rem;
   margin: 0 0 6px;
-  color: var(--max-ink);
-  letter-spacing: -0.03em;
+  font: 650 1.55rem/1.2 var(--font-brand);
+  letter-spacing: -0.025em;
+  color: var(--ink) !important; /* "Sesión activa" trae un color en línea */
 }
-
 .login-sub {
-  margin: 0 0 28px;
-  color: var(--max-muted);
+  margin: 0 0 26px;
   font-size: 0.92rem;
+  line-height: 1.5;
+  color: var(--muted);
 }
 
-.field {
-  margin-bottom: 16px;
-}
-
+.field { margin-bottom: 16px; }
 .field label {
   display: block;
+  margin-bottom: 7px;
   font-size: 0.82rem;
   font-weight: 600;
-  color: #334155;
-  margin-bottom: 6px;
+  color: #344054;
 }
-
 .field input {
   width: 100%;
-  border: 1px solid var(--max-border);
-  border-radius: 10px;
-  padding: 12px 14px;
+  height: 46px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: #fff;
   font: inherit;
   font-size: 0.95rem;
+  color: var(--ink);
   outline: none;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
   transition: border-color 0.15s, box-shadow 0.15s;
 }
-
+.field input::placeholder { color: #98a2b3; }
+.field input:hover { border-color: #98a2b3; }
 .field input:focus {
-  border-color: var(--max-teal);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18);
+  border-color: var(--primary);
+  box-shadow: 0 0 0 4px var(--ring);
+}
+/* Que el autocompletado del navegador no pinte el campo de amarillo/azul */
+.field input:-webkit-autofill,
+.field input:-webkit-autofill:hover,
+.field input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--ink);
+  -webkit-box-shadow: 0 0 0 40px #fff inset;
+  transition: background-color 9999s ease-out 0s;
 }
 
+/* ───────── Botones ───────── */
 .btn {
-  border: none;
-  border-radius: 10px;
-  padding: 12px 16px;
-  font: inherit;
-  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 46px;
+  padding: 0 18px;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  font: 600 0.95rem var(--font);
   cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, box-shadow 0.15s, transform 0.1s;
 }
-
 .btn.primary {
   width: 100%;
-  margin-top: 8px;
-  background: linear-gradient(135deg, var(--max-teal), var(--max-teal-dark));
+  margin-top: 6px;
+  background: var(--primary);
+  border-color: var(--primary-dark);
   color: #fff;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+.btn.primary:hover { background: var(--primary-dark); }
+.btn.primary:active { transform: translateY(1px); }
+/* "Cerrar sesión completa" (Sesión activa) trae colores en línea */
+.btn.secondary {
+  width: 100%;
+  background: #fff !important;
+  border-color: var(--line) !important;
+  color: var(--ink) !important;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
+}
+.btn.secondary:hover { background: #f9fafb !important; border-color: #98a2b3 !important; }
+.btn:disabled { opacity: 0.6; cursor: progress; }
+.btn:focus-visible {
+  outline: 3px solid var(--ring);
+  outline-offset: 2px;
 }
 
-.btn.primary:hover {
-  filter: brightness(1.05);
-}
-
+/* ───────── Mensajes de estado ───────── */
 .msg {
-  margin-top: 12px;
-  font-size: 0.88rem;
-  color: #b91c1c;
-  min-height: 1.2em;
+  margin-top: 14px;
+  font-size: 0.86rem;
+  line-height: 1.45;
+}
+.msg:not(:empty) {
+  padding: 10px 12px;
+  border: 1px solid #e4e7ec;
+  border-radius: 10px;
+  background: #f2f4f7;
+  font-weight: 500;
+  color: #475467;
+}
+/* cliente.js fija el color en línea; el navegador lo guarda como rgb(...) */
+.msg[style*="239, 68, 68"],
+.msg[style*="185, 28, 28"]   { color: #b42318 !important; background: #fef3f2; border-color: #fecdca; }
+.msg[style*="16, 185, 129"]  { color: #067647 !important; background: #ecfdf3; border-color: #abefc6; }
+.msg[style*="59, 130, 246"]  { color: #175cd3 !important; background: #eff8ff; border-color: #b2ddff; }
+.msg[style*="180, 83, 9"]    { color: #b54708 !important; background: #fffaeb; border-color: #fedf89; }
+
+/* "Sesión activa": su recuadro viene con estilos en línea */
+#loginSection p[style*="background"] {
+  padding: 14px 16px !important;
+  border: 1px solid #e4e7ec !important;
+  border-radius: 12px !important;
+  background: #f9fafb !important;
+  color: var(--ink) !important;
+}
+
+/* ───────── Pie ───────── */
+.login-foot {
+  margin: 22px 0 0;
+  text-align: center;
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.42);
 }
 
 .status-msg { display: none; }
 
-@media (max-width: 800px) {
-  .container {
-    flex-direction: column;
-    min-height: auto;
-  }
-  .login-brand {
-    min-height: 200px;
-    padding: 0;
-  }
-  main.card { padding: 32px 24px; }
+@media (max-width: 480px) {
+  body { padding: 16px 12px; }
+  main.card { padding: 28px 22px 26px; border-radius: 18px; }
+  .section h2 { font-size: 1.4rem; }
+  .login-foot { font-size: 0.66rem; letter-spacing: 0.12em; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .container { animation: none; }
 }

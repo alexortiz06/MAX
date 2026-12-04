@@ -10,17 +10,18 @@
   <link rel="apple-touch-icon" href="/imagen/images.png"/>
   <title>MAX — Iniciar sesión</title>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700;800&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="index.css">
+  <link rel="stylesheet" href="index.css?v=2">
   <script src="max-theme.js"></script>
   <script src="max-ui-dialogs.js?v=209"></script>
   <script src="max-pwa.js"></script>
 </head>
 <body>
   <div id="app" class="container">
-    <aside class="login-brand" aria-hidden="true">
-      <img class="login-brand-img" src="imagen/images.png" alt="MAX">
-    </aside>
     <main class="card">
+      <div class="login-logo" aria-hidden="true">
+        <span class="login-logo-mark">MX</span>
+        <span class="login-logo-text"><strong>MAX</strong><small>Inventario y ventas ERP</small></span>
+      </div>
       <header class="header" style="display:none;">
         <h1>MAX</h1>
         <div id="statusDisplay" class="status-msg">Cargando estado...</div>
@@ -42,6 +43,7 @@
         </form>
       </section>
     </main>
+    <p class="login-foot">Confort · Velocidad · Control absoluto</p>
   </div>
   <script src="cliente.js?v=218"></script>
 </body>
