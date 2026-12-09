@@ -5934,6 +5934,59 @@ app.get('/api/reportes/ventas-detalle', requiereRol('administrador'), async (req
   }
 });
 
+app.get('/api/reportes/ventas-productos-dia', requiereRol('administrador'), async (req, res) => {
+  const fecha = String(req.query.fecha || '');
+  if (!isValidReportDate(fecha)) {
+    return res.status(400).json({ ok: false, error: 'La fecha del reporte no es válida.' });
+  }
+  try {
+    const [year, month, day] = fecha.split('-').map(Number);
+    const fechaFin = new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
+    const [[clock]] = await pool.query(
+      'SELECT TIMESTAMPDIFF(MINUTE, UTC_TIMESTAMP(), NOW()) AS database_offset_minutes'
+    );
+    const databaseOffsetMinutes = Number(clock && clock.database_offset_minutes);
+    if (!Number.isFinite(databaseOffsetMinutes)) {
+      throw new Error('No se pudo determinar la zona horaria del servidor de datos.');
+    }
+    const inicioDb = caracasDateToDatabaseTime(fecha, databaseOffsetMinutes);
+    const finDb = caracasDateToDatabaseTime(fechaFin, databaseOffsetMinutes);
+    const hasBarcode = await columnExists(pool, 'productos', 'codigo_barras');
+    const hasUnit = await columnExists(pool, 'productos', 'unidad_medida');
+    const barcodeExpr = hasBarcode ? 'p.codigo_barras' : 'NULL';
+    const unitExpr = hasUnit ? "UPPER(COALESCE(p.unidad_medida, 'UNIDAD'))" : "'UNIDAD'";
+    const unitGroup = hasUnit ? ', p.unidad_medida' : '';
+    const [rows] = await pool.query(
+      `SELECT
+         d.id_producto,
+         ${barcodeExpr} AS codigo_barras,
+         COALESCE(p.nombre, 'Producto eliminado') AS nombre,
+         COALESCE(p.marca, '') AS marca,
+         ${unitExpr} AS unidad_medida,
+         SUM(d.cantidad) AS cantidad_vendida
+       FROM ventas v
+       JOIN detalleventa d ON d.id_venta = v.id_venta
+       LEFT JOIN productos p ON p.id_producto = d.id_producto
+       WHERE v.fecha_hora >= ? AND v.fecha_hora < ?
+       GROUP BY d.id_producto, ${barcodeExpr}, p.nombre, p.marca${unitGroup}
+       ORDER BY nombre, marca, d.id_producto`,
+      [inicioDb, finDb]
+    );
+    res.json({
+      ok: true,
+      fecha,
+      productos: rows.map((row) => ({
+        ...row,
+        codigo_barras: row.codigo_barras || null,
+        cantidad_vendida: Number(row.cantidad_vendida || 0)
+      }))
+    });
+  } catch (e) {
+    console.error('Error /api/reportes/ventas-productos-dia:', e.message || e);
+    res.status(500).json({ ok: false, error: 'No se pudo generar el resumen diario por producto.' });
+  }
+});
+
 // Reporte de margen de ganancia por categoría
 app.get('/api/reportes/margen-categoria', requiereRol('administrador'), async (req, res) => {
   try {

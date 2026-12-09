@@ -15,7 +15,8 @@
     { id: 'categorias', title: 'Margen por categoría', desc: 'Rentabilidad por rubro', icon: '🏷️', color: '#059669' },
     { id: 'tendencias', title: 'Tendencias por categoría', desc: 'Ventas por categoría (12 meses)', icon: '📊', color: '#4f46e5' },
     { id: 'tipos-pago', title: 'Tipos de pago', desc: 'Desglose mensual por forma de cobro', icon: '💳', color: '#1d4ed8' },
-    { id: 'tipos-pago-dia', title: 'Resumen diario por forma de pago', desc: 'Cobros de hoy por forma de pago', icon: '🧾', color: '#0f766e' }
+    { id: 'tipos-pago-dia', title: 'Resumen diario por forma de pago', desc: 'Cobros de hoy por forma de pago', icon: '🧾', color: '#0f766e' },
+    { id: 'ventas-productos-dia', title: 'Productos vendidos por día', desc: 'Código y cantidad vendida por producto', icon: '📦', color: '#15803d' }
   ];
   let dailyPaymentReport = null;
 
@@ -52,6 +53,24 @@
     } catch (_) {
       return String(v);
     }
+  }
+
+  function caracasTodayIso() {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Caracas',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).formatToParts(new Date());
+    const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    return `${values.year}-${values.month}-${values.day}`;
+  }
+
+  function formatCaracasDate(date) {
+    return new Intl.DateTimeFormat('es-VE', {
+      timeZone: 'America/Caracas',
+      dateStyle: 'short'
+    }).format(new Date(`${date}T12:00:00Z`));
   }
 
   function tableHtml(headers, rows) {
@@ -299,7 +318,7 @@
     return [];
   }
 
-  async function loadReport(id) {
+  async function loadReport(id, selectedDate) {
     const body = document.getElementById('reporteHubBody');
     const title = document.getElementById('reporteHubTitle');
     if (!body) return;
@@ -511,20 +530,10 @@
       }
 
       if (id === 'tipos-pago-dia') {
-        const parts = new Intl.DateTimeFormat('en-US', {
-          timeZone: 'America/Caracas',
-          year: 'numeric',
-          month: '2-digit',
-          day: '2-digit'
-        }).formatToParts(new Date());
-        const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
-        const date = `${values.year}-${values.month}-${values.day}`;
+        const date = caracasTodayIso();
         const [year, month, day] = date.split('-').map(Number);
         const end = new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
-        const displayDate = new Intl.DateTimeFormat('es-VE', {
-          timeZone: 'America/Caracas',
-          dateStyle: 'short'
-        }).format(new Date(`${date}T12:00:00Z`));
+        const displayDate = formatCaracasDate(date);
         const data = await getJson(`/api/reportes/tipos-pago?start=${encodeURIComponent(date)}&end=${encodeURIComponent(end)}`);
         const resumen = asList(data, 'resumen');
         const totales = data.totales || {};
@@ -547,6 +556,41 @@
           </div>
           <h4 class="rpt-subtitle">Resumen por forma de pago</h4>
           ${tableHtml(['Forma de pago', 'Ventas', 'Operaciones', 'Total USD', 'Total Bs'], rows)}`);
+        return;
+      }
+
+      if (id === 'ventas-productos-dia') {
+        const date = selectedDate || caracasTodayIso();
+        const data = await getJson(`/api/reportes/ventas-productos-dia?fecha=${encodeURIComponent(date)}`);
+        const arr = asList(data, 'productos');
+        const rows = arr.map(product => `
+          <tr>
+            <td>${escapeHtml(product.codigo_barras || 'Sin código')}</td>
+            <td>${escapeHtml(product.nombre || '—')}</td>
+            <td>${escapeHtml(product.marca || '—')}</td>
+            <td>${escapeHtml(product.unidad_medida || 'UNIDAD')}</td>
+            <td class="r">${qty(product.cantidad_vendida, 6)}</td>
+          </tr>
+        `);
+        show(`
+          <form id="rptDailyProductsForm" class="rpt-period">
+            <label for="rptDailyProductsDate">Fecha:</label>
+            <input id="rptDailyProductsDate" type="date" value="${escapeHtml(date)}" required>
+            <button type="submit" class="btn secondary">Consultar</button>
+          </form>
+          <p class="rpt-period">Día: ${escapeHtml(formatCaracasDate(date))} (Caracas)</p>
+          <div class="rpt-kpis">
+            <div class="rpt-kpi"><span>Productos vendidos</span><strong>${qty(arr.length)}</strong></div>
+          </div>
+          ${tableHtml(['Código', 'Producto', 'Marca', 'Unidad', 'Cantidad vendida'], rows)}`);
+        const form = body.querySelector('#rptDailyProductsForm');
+        if (form) {
+          form.addEventListener('submit', (event) => {
+            event.preventDefault();
+            const input = form.querySelector('#rptDailyProductsDate');
+            if (input && input.reportValidity()) loadReport(id, input.value);
+          });
+        }
         return;
       }
 
