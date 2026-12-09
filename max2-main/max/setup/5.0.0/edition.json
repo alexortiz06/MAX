@@ -6,6 +6,8 @@
     "promotions": true,
     "cajaMayor": false,
     "iva": true,
-    "cashClosing": false
+    "cashClosing": false,
+    "priceControl": true,
+    "invoiceHistoryPreview": true
   }
 }

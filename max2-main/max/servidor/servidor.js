@@ -43,7 +43,9 @@ const DEFAULT_SETUP_EDITION = {
     promotions: true,
     cajaMayor: true,
     iva: true,
-    cashClosing: true
+    cashClosing: true,
+    priceControl: true,
+    invoiceHistoryPreview: true
   }
 };
 
@@ -74,6 +76,13 @@ function loadSetupEdition() {
 }
 
 const setupEdition = loadSetupEdition();
+
+function requiereSetupFeature(feature) {
+  return (_req, res, next) => {
+    if (setupEdition.features[feature] !== false) return next();
+    return res.status(404).json({ ok: false, error: 'Esta función no está disponible en esta versión.' });
+  };
+}
 
 // 1. INICIALIZAR APP DE EXPRESS
 const app = express();
@@ -4597,7 +4606,7 @@ function ensureControlPreciosSchema() {
   return controlPreciosSchemaPromise;
 }
 
-app.get('/api/control-precios', requiereRol('administrador'), async (req, res) => {
+app.get('/api/control-precios', requiereRol('administrador'), requiereSetupFeature('priceControl'), async (req, res) => {
   try {
     await ensureControlPreciosSchema();
     const [categorias] = await pool.query(
@@ -4617,7 +4626,7 @@ app.get('/api/control-precios', requiereRol('administrador'), async (req, res) =
   }
 });
 
-app.put('/api/control-precios/:id', requiereRol('administrador'), async (req, res) => {
+app.put('/api/control-precios/:id', requiereRol('administrador'), requiereSetupFeature('priceControl'), async (req, res) => {
   const id = Number(req.params.id);
   const costInput = req.body && req.body.precio_costo;
   const profitInput = req.body && req.body.porcentaje_ganancia;

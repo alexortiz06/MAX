@@ -64,6 +64,11 @@
     modal.querySelector('.lic-factura-preview-print').focus();
   }
 
+  function permiteVistaPreviaFactura() {
+    return typeof window.maxSetupFeatureEnabled !== 'function'
+      || window.maxSetupFeatureEnabled('invoiceHistoryPreview');
+  }
+
   async function imprimirFactura(event) {
     const button = event.currentTarget;
     const message = document.querySelector('#licFacturaPreview .lic-factura-preview-message');
@@ -93,12 +98,18 @@
 
   document.addEventListener('click', async event => {
     const target = event.target;
-    const button = target instanceof Element ? target.closest('.lic-hist-view-btn') : null;
+    const button = target instanceof Element
+      ? target.closest('.lic-hist-view-btn, .lic-hist-print-btn')
+      : null;
     if (!button) return;
 
     const idVenta = Number(button.dataset.ventaId);
     if (!Number.isSafeInteger(idVenta) || idVenta <= 0) return;
-    if (!window.MaxImpresora || typeof window.MaxImpresora.buildFacturaHtml !== 'function') {
+    const imprimirDirectamente = button.classList.contains('lic-hist-print-btn') || !permiteVistaPreviaFactura();
+    const printer = window.MaxImpresora;
+    if (!printer || (imprimirDirectamente
+      ? typeof printer.imprimirFacturaHistorial !== 'function'
+      : typeof printer.buildFacturaHtml !== 'function')) {
       alert('El módulo de impresión no está disponible. Recarga la página e inténtalo de nuevo.');
       return;
     }
@@ -114,9 +125,18 @@
       if (!res.ok || !data.ok || !data.factura) {
         throw new Error(data.error || `No se pudo cargar la factura (${res.status})`);
       }
-      mostrarFactura(data.factura);
+      if (imprimirDirectamente) {
+        const resultado = await printer.imprimirFacturaHistorial(data.factura);
+        if (!resultado || !resultado.ok) {
+          throw new Error((resultado && (resultado.mensaje || resultado.error)) || 'No se pudo imprimir la factura.');
+        }
+        if (typeof maxToast === 'function') maxToast('Factura enviada a impresión.', 'ok');
+        else alert('Factura enviada a impresión.');
+      } else {
+        mostrarFactura(data.factura);
+      }
     } catch (error) {
-      console.error('Error cargando factura para vista previa:', error);
+      console.error(imprimirDirectamente ? 'Error imprimiendo factura desde historial:' : 'Error cargando factura para vista previa:', error);
       alert(error.message || 'No se pudo cargar la factura');
     } finally {
       button.disabled = false;

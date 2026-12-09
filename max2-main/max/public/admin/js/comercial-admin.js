@@ -728,6 +728,11 @@ ${formato === 'detallado' && pagosDetallados ? `<div class="section"><strong>Ven
                 const devCell = nDev > 0
                   ? `<span class="lic-hist-dev yes">Sí · ${nDev} · ${fmtMoney(monDev)}</span>`
                   : '<span class="lic-hist-dev no">No</span>';
+                const puedeVerFactura = typeof window.maxSetupFeatureEnabled !== 'function'
+                  || window.maxSetupFeatureEnabled('invoiceHistoryPreview');
+                const botonFactura = puedeVerFactura
+                  ? `<button type="button" class="btn btn-small secondary lic-hist-view-btn" data-venta-id="${Number(v.id_venta)}">Ver factura</button>`
+                  : `<button type="button" class="btn btn-small secondary lic-hist-print-btn" data-venta-id="${Number(v.id_venta)}">Imprimir factura</button>`;
                 return `<tr>
                   <td>${fh.fecha}</td>
                   <td>${fh.hora}</td>
@@ -735,7 +740,7 @@ ${formato === 'detallado' && pagosDetallados ? `<div class="section"><strong>Ven
                   <td>${fmtMoney(v.total_venta)}</td>
                   <td>${escapeHtml(v.tipo_pago || '—')}</td>
                   <td>${devCell}</td>
-                  <td><button type="button" class="btn btn-small secondary lic-hist-view-btn" data-venta-id="${Number(v.id_venta)}">Ver factura</button></td>
+                  <td>${botonFactura}</td>
                 </tr>`;
               }).join('') : `<tr><td class="lic-hist-empty-cell" colspan="7">Sin ventas ${escapeHtml(filtro.label)}.</td></tr>`}
             </tbody>

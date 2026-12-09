@@ -19,6 +19,7 @@
     "build:setup:6.0.0": "electron-builder --config electron-builder.setup-6.0.0.js --win nsis",
     "build:setup:8.0.0": "electron-builder --config electron-builder.setup-8.0.0.js --win nsis",
     "build:setup:10.0.0": "electron-builder --config electron-builder.setup-10.0.0.js --win nsis",
+    "build:setup:7.0.5": "electron-builder --config electron-builder.setup-7.0.5.js --win nsis",
     "build:setup:all": "npm run build:setup:1.0.0 && npm run build:setup:5.0.0 && npm run build:setup:6.0.0 && npm run build:setup:8.0.0 && npm run build:setup:10.0.0"
   },
   "dependencies": {

@@ -1,0 +1,13 @@
+{
+  "version": "7.0.5",
+  "features": {
+    "accounting": true,
+    "accountingReports": true,
+    "promotions": true,
+    "cajaMayor": true,
+    "iva": true,
+    "cashClosing": true,
+    "priceControl": false,
+    "invoiceHistoryPreview": false
+  }
+}

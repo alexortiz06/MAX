@@ -2011,6 +2011,8 @@ function destroyChartOnCanvas(canvas) {
 
 // Mostrar el porcentaje de ganancia actual configurado por producto y categoría.
 async function cargarMargenCategoria() {
+    if (typeof window.maxSetupFeatureEnabled === 'function' &&
+        !window.maxSetupFeatureEnabled('priceControl')) return;
     const wrapId = 'margenChartWrap';
     const canvasId = 'margenChart';
     try {

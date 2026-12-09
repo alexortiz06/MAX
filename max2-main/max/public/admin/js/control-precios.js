@@ -1,4 +1,7 @@
 (function () {
+  if (typeof window.maxSetupFeatureEnabled === 'function' &&
+      !window.maxSetupFeatureEnabled('priceControl')) return;
+
   const state = {
     categorias: [],
     productos: [],

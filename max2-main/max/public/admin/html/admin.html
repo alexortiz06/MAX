@@ -26,7 +26,8 @@
             promociones: 'promotions',
             contabilidad: 'accounting',
             cuentas_pagar: 'accounting',
-            caja: 'accounting'
+            caja: 'accounting',
+            'control-precios': 'priceControl'
         };
         const requiredFeature = featureByTab[tab];
         if (requiredFeature && !window.maxSetupFeatureEnabled(requiredFeature)) return;
@@ -705,7 +706,7 @@
                                 <span>Productos</span>
                             </a>
                         </li>
-                        <li class="sidebar-menu-item">
+                        <li class="sidebar-menu-item" data-setup-feature="priceControl">
                             <a href="#" class="sidebar-menu-link" onclick="switchTab('control-precios'); return false;">
                                 <span class="sidebar-menu-icon">💲</span>
                                 <span>Control de precios</span>
@@ -1152,7 +1153,7 @@
                                     <canvas id="temporadaChart"></canvas>
                                 </div>
                             </div>
-                            <div class="chart-container">
+                            <div class="chart-container" data-setup-feature="priceControl">
                                 <div class="chart-header">
                                     <h4 class="chart-title">Ganancia configurada por categoría</h4>
                                 </div>
@@ -1497,7 +1498,7 @@
                 </div>
             </div>
 
-            <div id="controlPreciosPanel" class="panel tabContent" style="display:none;">
+            <div id="controlPreciosPanel" class="panel tabContent" data-setup-feature="priceControl" style="display:none;">
                 <div class="admin-page-head">
                     <div>
                         <h3>Control de precios y ganancias</h3>
@@ -2297,14 +2298,14 @@
     <script src="tasa-dolar-ui.js?v=201"></script>
     <script src="cliente.js?v=221"></script>
     <script src="etiquetas-precio.js?v=211"></script>
-    <script src="control-precios.js?v=3"></script>
-    <script src="admin-funcionalidades.js?v=216"></script>
+    <script src="control-precios.js?v=4"></script>
+    <script src="admin-funcionalidades.js?v=217"></script>
     <script src="fugas.js?v=311"></script>
     <script src="reportes.js?v=208"></script>
     <script src="reportes-hub.js?v=212"></script>
     <script src="caja-impresora.js?v=224"></script>
-    <script src="comercial-admin.js?v=221"></script>
-    <script src="copias.js?v=2"></script>
+    <script src="comercial-admin.js?v=222"></script>
+    <script src="copias.js?v=3"></script>
     <script src="admin-user-menu.js?v=208"></script>
     <script src="admin-mobile.js?v=211"></script>
     <script>
