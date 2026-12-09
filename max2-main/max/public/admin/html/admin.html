@@ -1021,7 +1021,7 @@
                             <div class="product-edit-field">
                                 <label for="editInventario">Cantidad adicional</label>
                                 <span id="editInventarioActual" class="product-edit-stock-note">Stock actual: —</span>
-                                <input type="number" id="editInventario" class="input" min="0" value="0" placeholder="0">
+                                <input type="number" id="editInventario" class="input" step="0.000001" min="0" value="0" placeholder="0">
                                 <small>Esta cantidad se suma al inventario disponible.</small>
                             </div>
                             <div class="product-edit-field">
@@ -1443,17 +1443,8 @@
                             <small style="color:#64748b;display:block;margin-top:4px;">Cuántas piezas/unidades trae cada caja o paquete</small>
                         </div>
                         <div class="admin-field">
-                            <label>Stock / conteo físico</label>
+                            <label>Stock inicial</label>
                             <input id="prodStock" type="number" step="0.000001" min="0" value="0" class="input" placeholder="En la unidad elegida (ej. cajas)">
-                        </div>
-                        <div class="admin-field">
-                            <label for="prodModoStock">Si el producto ya existe</label>
-                            <select id="prodModoStock" class="input">
-                                <option value="reemplazar" selected>Ajustar al conteo físico</option>
-                                <option value="sumar">Sumar una entrada al stock</option>
-                            </select>
-                            <small>El conteo físico reemplaza la existencia anterior; usa “Sumar” solo para registrar mercancía recibida.</small>
-                            <small>Si una venta de caja cambia el stock mientras capturas el conteo, el ajuste se rechazará para evitar sobrescribirla.</small>
                         </div>
                         <div class="admin-field">
                             <label>Stock mínimo (alerta)</label>
@@ -2296,7 +2287,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
     <script src="admin-iva.js?v=204"></script>
     <script src="tasa-dolar-ui.js?v=201"></script>
-    <script src="cliente.js?v=221"></script>
+    <script src="cliente.js?v=222"></script>
     <script src="etiquetas-precio.js?v=211"></script>
     <script src="control-precios.js?v=4"></script>
     <script src="admin-funcionalidades.js?v=217"></script>

@@ -2911,8 +2911,7 @@ app.post('/api/productos/check-imagen', requiereRol('administrador'), (req, res,
   }
 });
 
-// Registro de productos: si ya existe (mismo nombre+marca+categoría),
-// suma stock, actualiza precio base y no exige imagen.
+// El formulario de alta solo crea productos nuevos; los existentes se editan por separado.
 app.post('/api/productos', requiereRol('administrador'), (req, res, next) => {
   upload.single('imagen')(req, res, (err) => {
     if (err) return res.status(400).json({ ok: false, error: multerImageError(err) });
@@ -2930,10 +2929,6 @@ app.post('/api/productos', requiereRol('administrador'), (req, res, next) => {
   const nombre = body.nombre != null ? String(body.nombre).trim() : '';
   const precio = body.precio != null ? body.precio : body.precio_venta;
   const inventario = body.inventario;
-  const modoStock = body.modo_stock == null || body.modo_stock === '' ? 'sumar' : String(body.modo_stock);
-  const inventarioEsperado = body.inventario_esperado == null || body.inventario_esperado === ''
-    ? null
-    : Number(body.inventario_esperado);
   const cantidades = body.cantidades;
   const codigo_barras = (body.codigo_barras && String(body.codigo_barras).trim()) || null;
   const stock_minimo = Number(body.stock_minimo) || 0;
@@ -2947,13 +2942,14 @@ app.post('/api/productos', requiereRol('administrador'), (req, res, next) => {
   const usa_tallas = Array.isArray(cantidades) && cantidades.some(t => Number(t.cantidad) > 0) ? 1 : 0;
 
   try {
-    if (modoStock !== 'sumar' && modoStock !== 'reemplazar') {
-      if (req.file) safeUnlink(req.file.path);
-      return res.status(400).json({ ok: false, error: 'Modo de inventario inválido' });
-    }
     if (!nombre || !categoria || precio == null || precio === '' || Number.isNaN(Number(precio))) {
       if (req.file) safeUnlink(req.file.path);
       return res.status(400).json({ ok: false, error: 'Completa nombre, categoría y precio', message: 'Completa nombre, categoría y precio' });
+    }
+    const totalInventario = inventario == null || inventario === '' ? 0 : Number(inventario);
+    if (!Number.isFinite(totalInventario) || totalInventario < 0) {
+      if (req.file) safeUnlink(req.file.path);
+      return res.status(400).json({ ok: false, error: 'Ingresa un stock inicial válido e igual o mayor que cero.' });
     }
 
     const hasImgCol = await columnExists(pool, 'productos', 'ruta_imagen');
@@ -2974,7 +2970,6 @@ app.post('/api/productos', requiereRol('administrador'), (req, res, next) => {
       });
     }
 
-    const totalInventario = Number(inventario) || 0;
     let sumaTallas = 0;
     if (Array.isArray(cantidades)) {
       for (const t of cantidades) {
@@ -3006,10 +3001,22 @@ app.post('/api/productos', requiereRol('administrador'), (req, res, next) => {
       valoresIdentidad
     );
 
+    if (productosExistentes.length > 0) {
+      if (req.file) safeUnlink(req.file.path);
+      const idProductoExistente = Number(productosExistentes[0].id_producto);
+      const message = `El producto ya existe (ID ${idProductoExistente}). No se modificó el stock; usa Editar para sumar inventario.`;
+      return res.status(409).json({
+        ok: false,
+        producto_existente: true,
+        id_producto: idProductoExistente,
+        error: message,
+        message
+      });
+    }
+
     // Imagen duplicada (mismo archivo que otro producto)
     if (req.file) {
-      const excludeId = productosExistentes.length > 0 ? productosExistentes[0].id_producto : null;
-      const dup = await findDuplicateImageProduct(req.file.path, pool, excludeId);
+      const dup = await findDuplicateImageProduct(req.file.path, pool);
       if (dup) {
         safeUnlink(req.file.path);
         const label = `${dup.marca ? dup.marca + ' - ' : ''}${dup.nombre}`.trim();
@@ -3021,118 +3028,6 @@ app.post('/api/productos', requiereRol('administrador'), (req, res, next) => {
           id_producto_existente: dup.id_producto
         });
       }
-    }
-
-    if (productosExistentes.length > 0) {
-      const id_producto = productosExistentes[0].id_producto;
-      if (modoStock === 'reemplazar' && (!Number.isFinite(inventarioEsperado) || inventarioEsperado < 0)) {
-        if (req.file) safeUnlink(req.file.path);
-        return res.status(409).json({
-          ok: false,
-          stock_desactualizado: true,
-          inventario_actual: Number(productosExistentes[0].inventario) || 0,
-          error: 'No se guardó el conteo: actualiza el producto y vuelve a verificar el stock.'
-        });
-      }
-      const sets = [modoStock === 'reemplazar' ? 'inventario = ?' : 'inventario = inventario + ?', 'precio_venta = ?'];
-      const vals = [totalInventario, Number(precio)];
-
-      if (proveedor !== undefined && proveedor !== '') {
-        sets.push('id_proveedor = ?');
-        vals.push(proveedor);
-      }
-      if (ruta_imagen && hasImgCol) {
-        sets.push('ruta_imagen = ?');
-        vals.push(ruta_imagen);
-      }
-      if (hasBarcode && codigo_barras) {
-        sets.push('codigo_barras = ?');
-        vals.push(codigo_barras);
-      }
-      if (hasStockMin) {
-        sets.push('stock_minimo = ?');
-        vals.push(stock_minimo);
-      }
-      if (hasCosto && precio_costo != null && !Number.isNaN(precio_costo)) {
-        sets.push('precio_costo = ?');
-        vals.push(precio_costo);
-      }
-      if (hasUnidad) {
-        sets.push('unidad_medida = ?');
-        vals.push(unidad_medida);
-      }
-      if (hasEmpaque) {
-        sets.push('unidades_por_empaque = ?');
-        vals.push(unidades_por_empaque);
-      }
-      if (hasUsaTallas && usa_tallas) {
-        sets.push('usa_tallas = ?');
-        vals.push(1);
-      }
-
-      vals.push(id_producto);
-      let where = 'id_producto = ?';
-      if (modoStock === 'reemplazar') {
-        where += ' AND inventario = ?';
-        vals.push(inventarioEsperado);
-      }
-      const [updateResult] = await pool.query(`UPDATE productos SET ${sets.join(', ')} WHERE ${where}`, vals);
-      if (modoStock === 'reemplazar' && updateResult.affectedRows === 0) {
-        const [currentRows] = await pool.query(
-          'SELECT inventario FROM productos WHERE id_producto = ? LIMIT 1',
-          [id_producto]
-        );
-        const inventarioActual = currentRows.length ? Number(currentRows[0].inventario) : null;
-        const sinCambioDeStock = inventarioActual != null
-          && Math.abs(inventarioActual - inventarioEsperado) < 1e-9
-          && Math.abs(inventarioEsperado - totalInventario) < 1e-9;
-        if (!sinCambioDeStock) {
-          if (req.file) safeUnlink(req.file.path);
-          return res.status(409).json({
-            ok: false,
-            stock_desactualizado: true,
-            inventario_actual: inventarioActual,
-            error: 'El stock cambió desde que cargaste el conteo (posiblemente por una venta de caja). No se guardó el ajuste; verifica el conteo e inténtalo de nuevo.'
-          });
-        }
-      }
-
-      if (Array.isArray(cantidades) && usa_tallas) {
-        for (const t of cantidades) {
-          const id_talla = Number(t.id_talla);
-          const cantidad = Number(t.cantidad) || 0;
-          if (cantidad > 0) {
-            const [invExistente] = await pool.query(
-              'SELECT cantidad FROM inventario WHERE id_producto = ? AND id_talla = ? LIMIT 1',
-              [id_producto, id_talla]
-            );
-            if (invExistente.length > 0) {
-              await pool.query(
-                'UPDATE inventario SET cantidad = cantidad + ? WHERE id_producto = ? AND id_talla = ?',
-                [cantidad, id_producto, id_talla]
-              );
-            } else {
-              await pool.query(
-                'INSERT INTO inventario (id_producto, id_talla, cantidad) VALUES (?, ?, ?)',
-                [id_producto, id_talla, cantidad]
-              );
-            }
-          }
-        }
-      }
-
-      const stock_updates = await broadcastStockForProducts([id_producto]);
-      return res.json({
-        ok: true,
-        id_producto,
-        actualizado: true,
-        modo_stock: modoStock,
-        message: modoStock === 'reemplazar'
-          ? 'Producto existente: se ajustó el stock al conteo físico y se actualizó el precio base'
-          : 'Producto ya existía: se sumó el stock y se actualizó el precio base',
-        ruta_imagen: ruta_imagen || null,
-        stock_updates
-      });
     }
 
     // Producto nuevo → imagen obligatoria
@@ -3150,7 +3045,7 @@ app.post('/api/productos', requiereRol('administrador'), (req, res, next) => {
 
     // INSERT dinámico según columnas disponibles
     const fields = ['nombre', 'marca', 'precio_venta', 'inventario', 'id_categoria', 'id_proveedor'];
-    const values = [nombre, marca || 'Genérico', precio, inventario, categoria, proveedor || null];
+    const values = [nombre, marca || 'Genérico', precio, totalInventario, categoria, proveedor || null];
     if (hasBarcode) { fields.push('codigo_barras'); values.push(codigo_barras); }
     if (hasCosto) { fields.push('precio_costo'); values.push(precio_costo); }
     if (hasStockMin) { fields.push('stock_minimo'); values.push(stock_minimo); }
@@ -3283,6 +3178,16 @@ app.put('/api/admin/productos/:id', requiereRol('administrador'), requiereCodigo
     try { body.cantidades = JSON.parse(body.cantidades); } catch (_) { body.cantidades = []; }
   }
   const { marca, nombre, inventario_adicional, precio, id_categoria, id_proveedor, cantidades, codigo_barras, stock_minimo, precio_costo, unidad_medida, unidades_por_empaque } = body;
+  const inventarioTexto = inventario_adicional == null ? '' : String(inventario_adicional).trim();
+  const inventarioAdd = inventarioTexto === '' ? 0 : Number(inventarioTexto);
+  if (!Number.isFinite(inventarioAdd) || inventarioAdd < 0) {
+    if (req.file) safeUnlink(req.file.path);
+    return res.status(400).json({
+      ok: false,
+      message: 'La cantidad adicional debe ser un número válido igual o mayor que cero.',
+      error: 'La cantidad adicional debe ser un número válido igual o mayor que cero.'
+    });
+  }
   let conn;
   
   try {
@@ -3342,12 +3247,6 @@ app.put('/api/admin/productos/:id', requiereRol('administrador'), requiereCodigo
     console.log(`[EDITAR PRODUCTO] Datos básicos actualizados`);
     
     // 2. Si se envió inventario_adicional, SUMAR al inventario total (no reemplazar)
-    // Aceptar cualquier valor mayor o igual a 0, pero solo sumar si es > 0
-    let inventarioAdd = 0;
-    if (inventario_adicional !== undefined && inventario_adicional !== null) {
-      inventarioAdd = Number(inventario_adicional) || 0;
-    }
-    
     console.log(`[EDITAR PRODUCTO] Inventario adicional recibido: ${inventario_adicional} (convertido a: ${inventarioAdd})`);
     
     if (inventarioAdd > 0) {
