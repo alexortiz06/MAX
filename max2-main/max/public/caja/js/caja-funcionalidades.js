@@ -1428,6 +1428,62 @@ const FORMAS_PAGO_POS = [
   { id: 'biopago', label: 'Biopago', shortcut: 'F7', color: '#4f46e5', moneda: 'bs' }
 ];
 
+function crearIdIntentoVenta() {
+  const cryptoApi = window.crypto;
+  if (!cryptoApi || typeof cryptoApi.getRandomValues !== 'function') {
+    throw new Error('Este navegador no permite crear una clave segura para el cobro.');
+  }
+  if (typeof cryptoApi.randomUUID === 'function') return cryptoApi.randomUUID();
+  const bytes = cryptoApi.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function obtenerClaveIntentoVenta(idCaja) {
+  const storageKey = `max_pos_pending_sale:${idCaja || 'principal'}`;
+  try {
+    let requestId = localStorage.getItem(storageKey);
+    if (!requestId) {
+      requestId = crearIdIntentoVenta();
+      localStorage.setItem(storageKey, requestId);
+    }
+    return { storageKey, requestId };
+  } catch (e) {
+    const error = new Error('No se pudo guardar la clave segura del cobro. Verifica el almacenamiento del navegador e inténtalo de nuevo.');
+    error.code = 'POS_IDEMPOTENCY_STORAGE';
+    throw error;
+  }
+}
+
+function limpiarClaveIntentoVenta(storageKey, requestId) {
+  try {
+    if (localStorage.getItem(storageKey) === requestId) localStorage.removeItem(storageKey);
+    return true;
+  } catch (e) {
+    console.error('No se pudo limpiar la clave del intento de venta:', e);
+    return false;
+  }
+}
+
+async function resolverConflictoIntentoVenta(errorData, storageKey, requestId) {
+  const confirmarNuevoCobro = await maxConfirm(
+    `${errorData.message || 'El intento anterior ya fue registrado.'}\n\nEl ticket actual no se cobró. Confirma que verificaste la venta anterior antes de permitir un cobro nuevo.`,
+    {
+      title: 'Verificar intento anterior',
+      okText: 'Ya verifiqué, permitir otro cobro',
+      cancelText: 'Mantener bloqueado'
+    }
+  );
+  if (!confirmarNuevoCobro) return;
+  if (limpiarClaveIntentoVenta(storageKey, requestId)) {
+    alert('La clave anterior fue liberada. El ticket actual aún no se ha cobrado; presiona Pagar otra vez para enviarlo como una venta nueva.');
+  } else {
+    alert('No se pudo liberar la clave anterior. Verifica el almacenamiento del navegador antes de continuar.');
+  }
+}
+
 let pagoState = {
   abierto: false,
   totalUsd: 0,
@@ -1854,43 +1910,61 @@ async function confirmarPagoYRegistrar() {
     const id_caja = window._posTerminal && window._posTerminal.id_caja
       ? window._posTerminal.id_caja
       : (localStorage.getItem('pos_id_caja') || null);
+    const { storageKey, requestId } = obtenerClaveIntentoVenta(id_caja);
+    const requestBody = {
+      id_caja: id_caja ? Number(id_caja) : null,
+      items: cajaCart.map((it) => ({
+        id_producto: it.id_producto,
+        id_talla: it.id_talla,
+        cantidad: it.cantidad,
+        precio_unitario: it.precio_unitario,
+        idCategoria: it.idCategoria || it.id_categoria || null,
+        id_categoria: it.id_categoria || it.idCategoria || null,
+        no_aplicar_promocion: !!it.no_aplicar_promocion,
+        force_promotion_id: it.force_promotion_id
+      })),
+      cliente_nombre: cliente.nombre,
+      cliente_cedula: cliente.cedula,
+      cliente_telefono: cliente.telefono,
+      cliente_direccion: cliente.direccion,
+      cliente_email: cliente.email,
+      tipo_pago,
+      tasa,
+      pagos
+    };
     const res = await posFetch('/api/caja/venta', {
       credentials: 'include',
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        id_caja: id_caja ? Number(id_caja) : null,
-        items: cajaCart.map((it) => ({
-          id_producto: it.id_producto,
-          id_talla: it.id_talla,
-          cantidad: it.cantidad,
-          precio_unitario: it.precio_unitario,
-          idCategoria: it.idCategoria || it.id_categoria || null,
-          id_categoria: it.id_categoria || it.idCategoria || null,
-          no_aplicar_promocion: !!it.no_aplicar_promocion,
-          force_promotion_id: it.force_promotion_id
-        })),
-        cliente_nombre: cliente.nombre,
-        cliente_cedula: cliente.cedula,
-        cliente_telefono: cliente.telefono,
-        cliente_direccion: cliente.direccion,
-        cliente_email: cliente.email,
-        tipo_pago,
-        tasa,
-        pagos
-      })
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': requestId
+      },
+      body: JSON.stringify(requestBody)
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ message: 'Error servidor' }));
+      if (err.idempotency_conflict) {
+        await resolverConflictoIntentoVenta(err, storageKey, requestId);
+        if (confirmBtn) confirmBtn.disabled = false;
+        return;
+      }
       alert('Error al procesar venta: ' + (err.message || JSON.stringify(err)));
       if (confirmBtn) confirmBtn.disabled = false;
       return;
     }
     const data = await res.json();
     if (!data.ok) {
+      if (data.idempotency_conflict) {
+        await resolverConflictoIntentoVenta(data, storageKey, requestId);
+        if (confirmBtn) confirmBtn.disabled = false;
+        return;
+      }
       alert('Error procesando venta: ' + (data.message || ''));
       if (confirmBtn) confirmBtn.disabled = false;
       return;
+    }
+    if (!limpiarClaveIntentoVenta(storageKey, requestId)) {
+      showNotification('Venta registrada. No se pudo limpiar la clave de reintento; si vuelves a cobrar, verifica primero el historial.', 'error', 6500);
     }
 
     const totalUsd = Number(data.total != null ? data.total : pagoState.totalUsd) || 0;
@@ -1952,7 +2026,9 @@ async function confirmarPagoYRegistrar() {
     }
   } catch (e) {
     console.error('Error al pagar venta:', e);
-    alert('Error de conexión al servidor');
+    alert(e && e.code === 'POS_IDEMPOTENCY_STORAGE'
+      ? e.message
+      : 'No se pudo confirmar la respuesta del servidor. No cierres ni cambies este ticket; reintentar el mismo cobro es seguro.');
     if (confirmBtn) confirmBtn.disabled = false;
   }
 }

@@ -486,6 +486,14 @@ function errorVenta(message, statusCode = 400) {
   return error;
 }
 
+function stableSerialize(value) {
+  if (Array.isArray(value)) return `[${value.map(stableSerialize).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableSerialize(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
 async function requireSixDecimalStockSchema(conn, includeFugaMovimientos = false) {
   const fugaCondition = includeFugaMovimientos
     ? " OR (TABLE_NAME = 'fuga_movimientos' AND COLUMN_NAME = 'cantidad')"
@@ -649,18 +657,78 @@ async function decrementSaleStock(conn, stock) {
 async function procesarVenta(itemsInput, clienteData, tipo_pago, userId, options = {}) {
   await ensureIvaSchema(pool);
   await ensureVentaPagosTable(pool);
+  const requestId = options.idempotencyKey || null;
+  const requestHash = options.idempotencyHash || null;
+  if (requestId) {
+    if (!requestHash) throw new Error('Falta la huella de idempotencia de la venta.');
+    await ensureCajaVentaSolicitudesTable(pool);
+  }
 
   const conn = await pool.getConnection();
   let result;
+  let transactionOpen = false;
   try {
     await conn.beginTransaction();
-    result = await procesarVentaEnTransaccion(conn, itemsInput, clienteData, tipo_pago, userId, options);
-    await conn.commit();
+    transactionOpen = true;
+    if (requestId) {
+      try {
+        await conn.query(
+          'INSERT INTO caja_venta_solicitudes (request_id, request_hash) VALUES (?, ?)',
+          [requestId, requestHash]
+        );
+      } catch (e) {
+        if (e.code !== 'ER_DUP_ENTRY') throw e;
+        await conn.rollback();
+        transactionOpen = false;
+        const [rows] = await pool.query(
+          'SELECT request_hash, id_venta, response_json FROM caja_venta_solicitudes WHERE request_id = ? LIMIT 1',
+          [requestId]
+        );
+        if (!rows.length) throw new Error('No se pudo recuperar el resultado del intento de venta.');
+        if (rows[0].request_hash !== requestHash) {
+          const conflict = errorVenta(
+            `La clave ya corresponde a otra venta${rows[0].id_venta ? ` (#${rows[0].id_venta})` : ''}. Verifica ese intento antes de cobrar otro ticket.`,
+            409
+          );
+          conflict.idempotencyConflict = true;
+          conflict.id_venta = rows[0].id_venta;
+          throw conflict;
+        }
+        if (!rows[0].response_json) {
+          throw errorVenta('El intento anterior todavía no tiene un resultado disponible. Reintenta en unos segundos.', 409);
+        }
+        try {
+          result = JSON.parse(rows[0].response_json);
+        } catch (e) {
+          console.error('Respuesta de venta idempotente inválida:', e.message || e);
+          throw new Error('No se pudo recuperar el resultado del intento de venta.');
+        }
+      }
+    }
+
+    if (!result) {
+      result = await procesarVentaEnTransaccion(conn, itemsInput, clienteData, tipo_pago, userId, options);
+      if (requestId) {
+        const [requestUpdate] = await conn.query(
+          `UPDATE caja_venta_solicitudes
+           SET id_venta = ?, response_json = ?
+           WHERE request_id = ? AND request_hash = ?`,
+          [result.id_venta, JSON.stringify(result), requestId, requestHash]
+        );
+        if (requestUpdate.affectedRows !== 1) {
+          throw new Error('No se pudo guardar la confirmación idempotente de la venta.');
+        }
+      }
+      await conn.commit();
+      transactionOpen = false;
+    }
   } catch (e) {
-    try {
-      await conn.rollback();
-    } catch (rollbackError) {
-      console.error('No se pudo revertir la transacción de venta:', rollbackError.message || rollbackError);
+    if (transactionOpen) {
+      try {
+        await conn.rollback();
+      } catch (rollbackError) {
+        console.error('No se pudo revertir la transacción de venta:', rollbackError.message || rollbackError);
+      }
     }
     throw e;
   } finally {
@@ -1067,6 +1135,21 @@ async function ensureVentaPagosTable(pool) {
       PRIMARY KEY (id_pago),
       KEY idx_venta_pagos_venta (id_venta),
       KEY idx_venta_pagos_forma (forma_pago)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+  `);
+}
+
+async function ensureCajaVentaSolicitudesTable(poolConn) {
+  if (await tableExists(poolConn, 'caja_venta_solicitudes')) return;
+  await poolConn.query(`
+    CREATE TABLE IF NOT EXISTS caja_venta_solicitudes (
+      request_id CHAR(36) NOT NULL,
+      request_hash CHAR(64) NOT NULL,
+      id_venta INT(11) DEFAULT NULL,
+      response_json LONGTEXT DEFAULT NULL,
+      fecha_hora DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (request_id),
+      KEY idx_caja_venta_solicitudes_fecha (fecha_hora)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   `);
 }
@@ -2838,6 +2921,10 @@ app.post('/api/productos', requiereRol('administrador'), (req, res, next) => {
   const nombre = body.nombre != null ? String(body.nombre).trim() : '';
   const precio = body.precio != null ? body.precio : body.precio_venta;
   const inventario = body.inventario;
+  const modoStock = body.modo_stock == null || body.modo_stock === '' ? 'sumar' : String(body.modo_stock);
+  const inventarioEsperado = body.inventario_esperado == null || body.inventario_esperado === ''
+    ? null
+    : Number(body.inventario_esperado);
   const cantidades = body.cantidades;
   const codigo_barras = (body.codigo_barras && String(body.codigo_barras).trim()) || null;
   const stock_minimo = Number(body.stock_minimo) || 0;
@@ -2851,6 +2938,10 @@ app.post('/api/productos', requiereRol('administrador'), (req, res, next) => {
   const usa_tallas = Array.isArray(cantidades) && cantidades.some(t => Number(t.cantidad) > 0) ? 1 : 0;
 
   try {
+    if (modoStock !== 'sumar' && modoStock !== 'reemplazar') {
+      if (req.file) safeUnlink(req.file.path);
+      return res.status(400).json({ ok: false, error: 'Modo de inventario inválido' });
+    }
     if (!nombre || !categoria || precio == null || precio === '' || Number.isNaN(Number(precio))) {
       if (req.file) safeUnlink(req.file.path);
       return res.status(400).json({ ok: false, error: 'Completa nombre, categoría y precio', message: 'Completa nombre, categoría y precio' });
@@ -2882,16 +2973,28 @@ app.post('/api/productos', requiereRol('administrador'), (req, res, next) => {
       }
     }
 
-    // ¿Ya existe el mismo producto? (nombre + marca + categoría)
+    // Evita fusionar productos del mismo nombre que se venden en unidades o empaques distintos.
+    const condicionesIdentidad = [
+      'LOWER(TRIM(nombre)) = LOWER(TRIM(?))',
+      "LOWER(TRIM(COALESCE(marca, ''))) = LOWER(TRIM(?))",
+      'id_categoria = ?',
+      "NOT (nombre = 'Producto eliminado' AND marca = '-')"
+    ];
+    const valoresIdentidad = [nombre, marca, categoria];
+    if (hasUnidad) {
+      condicionesIdentidad.push("UPPER(COALESCE(unidad_medida, 'UNIDAD')) = ?");
+      valoresIdentidad.push(unidad_medida);
+    }
+    if (hasEmpaque) {
+      condicionesIdentidad.push('COALESCE(unidades_por_empaque, 0) = ?');
+      valoresIdentidad.push(unidad_medida === 'CAJA' || unidad_medida === 'PAQUETE' ? Number(unidades_por_empaque) : 0);
+    }
     const [productosExistentes] = await pool.query(
       `SELECT id_producto, inventario
        FROM productos
-       WHERE LOWER(TRIM(nombre)) = LOWER(TRIM(?))
-         AND LOWER(TRIM(COALESCE(marca, ''))) = LOWER(TRIM(?))
-         AND id_categoria = ?
-         AND NOT (nombre = 'Producto eliminado' AND marca = '-')
+       WHERE ${condicionesIdentidad.join(' AND ')}
        LIMIT 1`,
-      [nombre, marca, categoria]
+      valoresIdentidad
     );
 
     // Imagen duplicada (mismo archivo que otro producto)
@@ -2913,7 +3016,16 @@ app.post('/api/productos', requiereRol('administrador'), (req, res, next) => {
 
     if (productosExistentes.length > 0) {
       const id_producto = productosExistentes[0].id_producto;
-      const sets = ['inventario = inventario + ?', 'precio_venta = ?'];
+      if (modoStock === 'reemplazar' && (!Number.isFinite(inventarioEsperado) || inventarioEsperado < 0)) {
+        if (req.file) safeUnlink(req.file.path);
+        return res.status(409).json({
+          ok: false,
+          stock_desactualizado: true,
+          inventario_actual: Number(productosExistentes[0].inventario) || 0,
+          error: 'No se guardó el conteo: actualiza el producto y vuelve a verificar el stock.'
+        });
+      }
+      const sets = [modoStock === 'reemplazar' ? 'inventario = ?' : 'inventario = inventario + ?', 'precio_venta = ?'];
       const vals = [totalInventario, Number(precio)];
 
       if (proveedor !== undefined && proveedor !== '') {
@@ -2950,7 +3062,31 @@ app.post('/api/productos', requiereRol('administrador'), (req, res, next) => {
       }
 
       vals.push(id_producto);
-      await pool.query(`UPDATE productos SET ${sets.join(', ')} WHERE id_producto = ?`, vals);
+      let where = 'id_producto = ?';
+      if (modoStock === 'reemplazar') {
+        where += ' AND inventario = ?';
+        vals.push(inventarioEsperado);
+      }
+      const [updateResult] = await pool.query(`UPDATE productos SET ${sets.join(', ')} WHERE ${where}`, vals);
+      if (modoStock === 'reemplazar' && updateResult.affectedRows === 0) {
+        const [currentRows] = await pool.query(
+          'SELECT inventario FROM productos WHERE id_producto = ? LIMIT 1',
+          [id_producto]
+        );
+        const inventarioActual = currentRows.length ? Number(currentRows[0].inventario) : null;
+        const sinCambioDeStock = inventarioActual != null
+          && Math.abs(inventarioActual - inventarioEsperado) < 1e-9
+          && Math.abs(inventarioEsperado - totalInventario) < 1e-9;
+        if (!sinCambioDeStock) {
+          if (req.file) safeUnlink(req.file.path);
+          return res.status(409).json({
+            ok: false,
+            stock_desactualizado: true,
+            inventario_actual: inventarioActual,
+            error: 'El stock cambió desde que cargaste el conteo (posiblemente por una venta de caja). No se guardó el ajuste; verifica el conteo e inténtalo de nuevo.'
+          });
+        }
+      }
 
       if (Array.isArray(cantidades) && usa_tallas) {
         for (const t of cantidades) {
@@ -2981,7 +3117,10 @@ app.post('/api/productos', requiereRol('administrador'), (req, res, next) => {
         ok: true,
         id_producto,
         actualizado: true,
-        message: 'Producto ya existía: se sumó el stock y se actualizó el precio base',
+        modo_stock: modoStock,
+        message: modoStock === 'reemplazar'
+          ? 'Producto existente: se ajustó el stock al conteo físico y se actualizó el precio base'
+          : 'Producto ya existía: se sumó el stock y se actualizó el precio base',
         ruta_imagen: ruta_imagen || null,
         stock_updates
       });
@@ -4287,6 +4426,14 @@ app.post('/api/caja/venta', requiereRol('caja'), async (req, res) => {
   // Si el front envía un arreglo de items, procesamos la venta completa (con promociones)
   if (Array.isArray(req.body.items) && req.body.items.length > 0) {
     try {
+      const requestId = String(req.get('Idempotency-Key') || '').trim();
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) {
+        return res.status(400).json({
+          ok: false,
+          message: 'Falta una clave válida para este cobro. Recarga la caja y vuelve a intentarlo.'
+        });
+      }
+      const requestHash = crypto.createHash('sha256').update(stableSerialize(req.body || {})).digest('hex');
       const esCajaMayor = isCajaMayorRequest(req);
       if (esCajaMayor && !(Number(req.session && req.session.id_caja) > 0)) {
         return res.status(403).json({ ok: false, message: 'La sesión no pertenece a una terminal Caja Mayor.' });
@@ -4329,12 +4476,18 @@ app.post('/api/caja/venta', requiereRol('caja'), async (req, res) => {
       const result = await procesarVenta(items, clienteData, tipo_pago, userId, {
         id_caja,
         pagos,
-        tasa
+        tasa,
+        idempotencyKey: requestId || null,
+        idempotencyHash: requestHash
       });
       return res.json(Object.assign({ ok: true }, result));
     } catch (e) {
       console.error('Error procesando venta en caja (items):', e.message || e);
-      return res.status(e.statusCode || 500).json({ ok: false, message: e.message || 'Error al procesar venta' });
+      return res.status(e.statusCode || 500).json({
+        ok: false,
+        message: e.message || 'Error al procesar venta',
+        ...(e.idempotencyConflict ? { idempotency_conflict: true, id_venta: e.id_venta || null } : {})
+      });
     }
   }
 

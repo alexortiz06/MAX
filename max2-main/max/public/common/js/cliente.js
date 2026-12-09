@@ -952,6 +952,8 @@ document.addEventListener('DOMContentLoaded', () => {
     function normProdKey(s) {
         return String(s || '').trim().toLowerCase();
     }
+    let productoExistenteStockFirma = null;
+    let productoExistenteStockEsperado = null;
     function findProductoExistenteLocal(nombre, marca, categoriaId) {
         const list = (Array.isArray(todosLosProductos) && todosLosProductos.length)
             ? todosLosProductos
@@ -959,20 +961,28 @@ document.addEventListener('DOMContentLoaded', () => {
         const n = normProdKey(nombre);
         const m = normProdKey(marca || 'Genérico');
         const c = String(categoriaId || '');
+        const unidad = String((document.getElementById('prodUnidad') || {}).value || 'UNIDAD').toUpperCase();
+        const empaque = Number((document.getElementById('prodUnidadesEmpaque') || {}).value || 0);
         return list.find((p) =>
             normProdKey(p.nombre) === n &&
             normProdKey(p.marca || 'Genérico') === m &&
-            String(p.id_categoria) === c
+            String(p.id_categoria) === c &&
+            String(p.unidad_medida || 'UNIDAD').toUpperCase() === unidad &&
+            Number(p.unidades_por_empaque || 0) === empaque
         ) || null;
     }
     function refreshProdExistenteHint() {
         const nombre = (document.getElementById('prodNombre') || {}).value || '';
         const marca = (document.getElementById('prodMarca') || {}).value || 'Genérico';
         const categoria = (document.getElementById('prodCategoria') || {}).value || '';
+        const inventario = Number((document.getElementById('prodStock') || {}).value || 0);
+        const modoStock = (document.getElementById('prodModoStock') || {}).value || 'reemplazar';
         const hint = document.getElementById('prodExistenteHint');
         const reqMark = document.getElementById('prodImagenReqMark');
         const imgInput = document.getElementById('prodImagen');
         if (!nombre.trim() || !categoria) {
+            productoExistenteStockFirma = null;
+            productoExistenteStockEsperado = null;
             if (hint) { hint.style.display = 'none'; hint.textContent = ''; }
             if (reqMark) reqMark.style.display = '';
             if (imgInput) imgInput.required = false;
@@ -980,20 +990,45 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         const exist = findProductoExistenteLocal(nombre, marca, categoria);
         if (exist) {
+            const unidad = String((document.getElementById('prodUnidad') || {}).value || 'UNIDAD').toUpperCase();
+            const empaque = Number((document.getElementById('prodUnidadesEmpaque') || {}).value || 0);
+            const firmaStock = JSON.stringify([
+                normProdKey(nombre),
+                normProdKey(marca || 'Genérico'),
+                String(categoria),
+                unidad,
+                empaque
+            ]);
+            if (firmaStock !== productoExistenteStockFirma) {
+                productoExistenteStockFirma = firmaStock;
+                productoExistenteStockEsperado = Number(exist.inventario) || 0;
+            }
             if (hint) {
+                const accionStock = modoStock === 'sumar'
+                    ? `se sumarán ${inventario} a las ${exist.inventario} existentes`
+                    : `la existencia quedará en ${inventario} (actual: ${exist.inventario})`;
                 hint.style.display = 'block';
-                hint.innerHTML = `Ya existe <b>${exist.nombre}</b> (ID ${exist.id_producto}). Al guardar: <b>se suma el stock</b>, se actualiza el <b>precio base</b> y <b>no hace falta imagen</b>.`;
+                hint.textContent = `Ya existe ${exist.nombre} (ID ${exist.id_producto}). Al guardar: ${accionStock}, se actualizará el precio base y no hace falta imagen.`;
             }
             if (reqMark) reqMark.style.display = 'none';
             if (imgInput) imgInput.required = false;
             return exist;
         }
+        productoExistenteStockFirma = null;
+        productoExistenteStockEsperado = null;
         if (hint) { hint.style.display = 'none'; hint.textContent = ''; }
         if (reqMark) reqMark.style.display = '';
         if (imgInput) imgInput.required = false;
         return null;
     }
-    ['prodNombre', 'prodMarca', 'prodCategoria'].forEach((id) => {
+    ['prodNombre', 'prodMarca', 'prodCategoria', 'prodUnidad', 'prodUnidadesEmpaque'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) {
+            el.addEventListener('input', refreshProdExistenteHint);
+            el.addEventListener('change', refreshProdExistenteHint);
+        }
+    });
+    ['prodStock', 'prodModoStock'].forEach((id) => {
         const el = document.getElementById(id);
         if (el) {
             el.addEventListener('input', refreshProdExistenteHint);
@@ -1071,6 +1106,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const codigo_barras = (document.getElementById('prodCodigoBarras') || {}).value || '';
             const stock_minimo = (document.getElementById('prodStockMinimo') || {}).value || '0';
             const inventario = parseFloat((document.getElementById('prodStock') || {}).value || '0') || 0;
+            const modo_stock = (document.getElementById('prodModoStock') || {}).value || 'reemplazar';
             const unidad_medida = (document.getElementById('prodUnidad') || {}).value || 'UNIDAD';
             const unidades_por_empaque = (document.getElementById('prodUnidadesEmpaque') || {}).value || '';
             const imagenFile = prodImagenInput && prodImagenInput.files && prodImagenInput.files[0];
@@ -1103,6 +1139,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 fd.append('nombre', nombre);
                 fd.append('precio', String(precio));
                 fd.append('inventario', String(inventario));
+                fd.append('modo_stock', modo_stock);
+                if (existente && modo_stock === 'reemplazar') {
+                    fd.append('inventario_esperado', String(productoExistenteStockEsperado));
+                }
                 fd.append('cantidades', JSON.stringify(cantidades));
                 fd.append('codigo_barras', codigo_barras.trim());
                 fd.append('stock_minimo', String(stock_minimo));
@@ -1117,11 +1157,16 @@ document.addEventListener('DOMContentLoaded', () => {
                 const data = await res.json();
                 if (data.ok) {
                     if (data.actualizado) {
-                        showAdminToast(`Producto existente actualizado (ID ${data.id_producto}). Se sumó el stock y se guardó el nuevo precio base.`, 'ok');
+                        const mensajeStock = modo_stock === 'sumar'
+                            ? 'Se sumó la entrada de stock.'
+                            : 'Se ajustó al conteo físico indicado.';
+                        showAdminToast(`Producto existente actualizado (ID ${data.id_producto}). ${mensajeStock} Se guardó el nuevo precio base.`, 'ok');
                     } else {
                         showAdminToast(`Producto nuevo guardado (ID ${data.id_producto}). Unidad: ${unidad_medida}`, 'ok');
                     }
                     formProductoAdmin.reset();
+                    productoExistenteStockFirma = null;
+                    productoExistenteStockEsperado = null;
                     clearProdImagenPreview();
                     const hint = document.getElementById('prodExistenteHint');
                     if (hint) { hint.style.display = 'none'; hint.textContent = ''; }
@@ -1134,9 +1179,15 @@ document.addEventListener('DOMContentLoaded', () => {
                     recoverKeyboardFocus('prodNombre');
                 } else {
                     const errMsg = data.error || data.message || 'No se pudo guardar';
+                    if (data.stock_desactualizado) {
+                        productoExistenteStockFirma = null;
+                        productoExistenteStockEsperado = null;
+                        await cargarProductos();
+                        refreshProdExistenteHint();
+                    }
                     showAdminToast(errMsg, data.imagen_duplicada ? 'warn' : 'error');
                     if (data.imagen_duplicada) clearProdImagenPreview();
-                    recoverKeyboardFocus(data.imagen_duplicada ? 'prodImagen' : 'prodNombre');
+                    recoverKeyboardFocus(data.stock_desactualizado ? 'prodStock' : (data.imagen_duplicada ? 'prodImagen' : 'prodNombre'));
                 }
             } catch (err) {
                 showAdminToast('Error de conexión al guardar producto.', 'error');
