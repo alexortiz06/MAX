@@ -905,6 +905,15 @@ label { font-size: 0.8rem; font-weight: 600; color: var(--text-secondary); }
 .lic-hist-filters,
 .lic-hist-kpi { background: var(--paper-2); border: 1px solid var(--rule); border-radius: 12px; }
 
+@media (min-width: 721px) {
+  #modalHistorialCaja > .lic-hist-dialog {
+    width: min(calc(100vw - 24px), 1900px);
+    max-width: 1900px;
+    height: calc(100vh - 24px);
+    max-height: calc(100vh - 24px);
+  }
+}
+
 /* ═════════ 15 · Detalles finos ═════════ */
 button:focus-visible,
 a:focus-visible,

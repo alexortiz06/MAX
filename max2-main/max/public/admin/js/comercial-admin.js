@@ -158,7 +158,7 @@
     if (list.length > 15) {
       box.innerHTML += `<div class="item" style="color:#64748b;font-size:0.9em;">… y ${list.length - 15} más</div>`;
     }
-    modal.style.display = 'block';
+    modal.style.display = 'flex';
     try { sessionStorage.setItem(STOCK_POPUP_KEY, today); } catch (_) {}
   }
 
