@@ -503,6 +503,67 @@ function stableSerialize(value) {
   return JSON.stringify(value);
 }
 
+async function setInventoryMovementContext(conn, context = {}) {
+  await conn.query(
+    `SET @max_inv_tipo = ?, @max_inv_referencia = ?, @max_inv_usuario = ?,
+         @max_inv_caja = ?, @max_inv_motivo = ?, @max_inv_clave = ?`,
+    [
+      context.type || null,
+      context.referenceId == null ? null : String(context.referenceId),
+      context.userId || null,
+      context.cashRegisterId || null,
+      context.reason || null,
+      context.eventKey || null
+    ]
+  );
+}
+
+async function clearInventoryMovementContext(conn) {
+  await conn.query(
+    `SET @max_inv_tipo = NULL, @max_inv_referencia = NULL, @max_inv_usuario = NULL,
+         @max_inv_caja = NULL, @max_inv_motivo = NULL, @max_inv_clave = NULL`
+  );
+}
+
+let inventoryAuditSchemaCheck = null;
+async function verifyInventoryAuditSchema() {
+  for (const table of ['caja_venta_solicitudes', 'inventario_movimientos', 'ventas_archivadas']) {
+    if (!(await tableExists(pool, table))) {
+      throw new Error(`Falta la tabla ${table}`);
+    }
+  }
+  const expectedTriggers = [
+    'max_audit_productos_ai', 'max_audit_productos_au', 'max_audit_productos_ad',
+    'max_audit_inventario_ai', 'max_audit_inventario_au', 'max_audit_inventario_ad'
+  ];
+  const [rows] = await pool.query(
+    `SELECT TRIGGER_NAME
+     FROM information_schema.TRIGGERS
+     WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME IN (${expectedTriggers.map(() => '?').join(',')})`,
+    expectedTriggers
+  );
+  const present = new Set(rows.map((row) => row.TRIGGER_NAME));
+  if (expectedTriggers.some((trigger) => !present.has(trigger))) {
+    throw new Error('Faltan triggers de auditoría de inventario');
+  }
+}
+
+function requiereAuditoriaInventario(_req, res, next) {
+  if (!inventoryAuditSchemaCheck) {
+    inventoryAuditSchemaCheck = verifyInventoryAuditSchema().catch((error) => {
+      inventoryAuditSchemaCheck = null;
+      throw error;
+    });
+  }
+  inventoryAuditSchemaCheck.then(next).catch((error) => {
+    console.error('Operación de inventario bloqueada: falta instalar la migración de auditoría 013:', error.message || error);
+    res.status(503).json({
+      ok: false,
+      message: 'El sistema requiere la migración de auditoría de inventario antes de registrar cambios. Contacta al administrador.'
+    });
+  });
+}
+
 async function requireSixDecimalStockSchema(conn, includeFugaMovimientos = false) {
   const fugaCondition = includeFugaMovimientos
     ? " OR (TABLE_NAME = 'fuga_movimientos' AND COLUMN_NAME = 'cantidad')"
@@ -677,6 +738,7 @@ async function procesarVenta(itemsInput, clienteData, tipo_pago, userId, options
   let result;
   let transactionOpen = false;
   try {
+    await clearInventoryMovementContext(conn);
     await conn.beginTransaction();
     transactionOpen = true;
     if (requestId) {
@@ -741,6 +803,11 @@ async function procesarVenta(itemsInput, clienteData, tipo_pago, userId, options
     }
     throw e;
   } finally {
+    try {
+      await clearInventoryMovementContext(conn);
+    } catch (contextError) {
+      console.error('No se pudo limpiar el contexto de auditoría de inventario:', contextError.message || contextError);
+    }
     conn.release();
   }
 
@@ -1004,6 +1071,14 @@ async function procesarVentaEnTransaccion(conn, itemsInput, clienteData, tipo_pa
     }
   }
 
+  await setInventoryMovementContext(conn, {
+    type: 'VENTA',
+    referenceId: id_venta,
+    userId,
+    cashRegisterId: id_caja,
+    reason: `Venta #${id_venta}`,
+    eventKey: options.idempotencyKey || `VENTA:${id_venta}`
+  });
   await decrementSaleStock(conn, stock);
   const stock_ids = [...stock.quantityByProduct.keys()];
 
@@ -2181,7 +2256,7 @@ app.get('/api/devoluciones/ventas-cliente', requiereRol('cualquiera'), async (re
 });
 
 // Registrar devolución de una línea de venta (parcial o total)
-app.post('/api/devoluciones', requiereRol('cualquiera'), async (req, res) => {
+app.post('/api/devoluciones', requiereRol('cualquiera'), requiereAuditoriaInventario, async (req, res) => {
   const { id_detalle, cantidad } = req.body || {};
   const formaReembolso = String(req.body && req.body.forma_reembolso || '').trim();
   const tasaDolar = Number(req.body && req.body.tasa_dolar);
@@ -2253,10 +2328,19 @@ app.post('/api/devoluciones', requiereRol('cualquiera'), async (req, res) => {
     const montoReembolso = montoBaseReembolso + montoIvaReembolso;
     const montoReembolsoBs = Math.round(montoReembolso * tasaDolar);
 
-    await conn.query(
+    const [devolucionResult] = await conn.query(
       'INSERT INTO devoluciones (id_detalle, fecha_hora, cantidad, monto_reembolsado, tasa_dolar, forma_reembolso) VALUES (?, NOW(), ?, ?, ?, ?)',
       [id_detalle, cant, montoReembolso, tasaDolar, formaReembolso]
     );
+    const idUsuarioDevolucion = Number(req.session && req.session.user && req.session.user.id) || null;
+    await setInventoryMovementContext(conn, {
+      type: 'DEVOLUCION',
+      referenceId: devolucionResult.insertId,
+      userId: idUsuarioDevolucion,
+      cashRegisterId: Number(req.session && req.session.id_caja) || null,
+      reason: `Devolucion de venta #${detalle.id_venta}`,
+      eventKey: `DEVOLUCION:${devolucionResult.insertId}`
+    });
 
     if (detalle.id_talla) {
       const [upd] = await conn.query('UPDATE inventario SET cantidad = cantidad + ? WHERE id_producto = ? AND id_talla = ?', [cant, detalle.id_producto, detalle.id_talla]);
@@ -2277,6 +2361,7 @@ app.post('/api/devoluciones', requiereRol('cualquiera'), async (req, res) => {
       ventaParametros
     );
 
+    await clearInventoryMovementContext(conn);
     await conn.commit();
     conn.release();
     const stock_updates = await broadcastStockForProducts([detalle.id_producto]);
@@ -2288,7 +2373,15 @@ app.post('/api/devoluciones', requiereRol('cualquiera'), async (req, res) => {
       stock_updates
     });
   } catch (e) {
-    if (conn) { try { await conn.rollback(); conn.release(); } catch (_) {} }
+    if (conn) {
+      try { await conn.rollback(); } catch (rollbackError) {
+        console.error('No se pudo revertir la devolución:', rollbackError.message || rollbackError);
+      }
+      try { await clearInventoryMovementContext(conn); } catch (contextError) {
+        console.error('No se pudo limpiar el contexto de auditoría de inventario:', contextError.message || contextError);
+      }
+      conn.release();
+    }
     console.error('Error registrando devolución:', e.message || e);
     return res.status(500).json({ ok: false, error: 'Error del servidor al registrar devolución' });
   }
@@ -2297,7 +2390,7 @@ app.post('/api/devoluciones', requiereRol('cualquiera'), async (req, res) => {
 
 // ==================== COMPRAS (ADMIN) ====================
 // POST /api/compras: Registrar una compra (talla opcional)
-app.post('/api/compras', requiereRol('administrador'), async (req, res) => {
+app.post('/api/compras', requiereRol('administrador'), requiereAuditoriaInventario, async (req, res) => {
   const { id_proveedor, fecha_compra, estado_pago, total_compra, items, numero_factura, fecha_emision, monto_pagado: montoPagadoBody } = req.body;
   const totalCompraIngresado = Number(total_compra);
   const montoTotal = Number.isFinite(totalCompraIngresado)
@@ -2380,6 +2473,13 @@ app.post('/api/compras', requiereRol('administrador'), async (req, res) => {
         [id_compra, idProducto, cantidadItem, costoReferencia]
       );
 
+      await setInventoryMovementContext(conn, {
+        type: 'COMPRA',
+        referenceId: id_compra,
+        userId: Number(req.session && req.session.user && req.session.user.id) || null,
+        reason: `Compra #${id_compra}`
+      });
+
       // Actualizar inventario: si el item especifica idTalla actualizamos inventario por talla,
       // si no, actualizamos el inventario total del producto
       if (idTalla) {
@@ -2396,6 +2496,7 @@ app.post('/api/compras', requiereRol('administrador'), async (req, res) => {
         // Sumar a inventario total del producto (columna inventario)
         await conn.query('UPDATE productos SET inventario = inventario + ? WHERE id_producto = ?', [cantidadItem, idProducto]);
       }
+      await clearInventoryMovementContext(conn);
     }
 
     // 3. Cuenta por pagar si la compra queda pendiente o parcial (o pagada con registro CxP opcional)
@@ -2442,6 +2543,7 @@ app.post('/api/compras', requiereRol('administrador'), async (req, res) => {
       }
     }
 
+    await clearInventoryMovementContext(conn);
     await conn.commit();
     conn.release();
     const productIds = (items || []).map((it) => it.idProducto || it.id_producto).filter(Boolean);
@@ -2455,7 +2557,15 @@ app.post('/api/compras', requiereRol('administrador'), async (req, res) => {
       stock_updates
     });
   } catch (e) {
-    if (conn) { try { await conn.rollback(); conn.release(); } catch (_) {} }
+    if (conn) {
+      try { await conn.rollback(); } catch (rollbackError) {
+        console.error('No se pudo revertir la compra:', rollbackError.message || rollbackError);
+      }
+      try { await clearInventoryMovementContext(conn); } catch (contextError) {
+        console.error('No se pudo limpiar el contexto de auditoría de inventario:', contextError.message || contextError);
+      }
+      conn.release();
+    }
     console.error('Error registrar compra:', e.message || e);
     res.status(500).json({ ok: false, error: 'Error al registrar compra.' });
   }
@@ -2912,7 +3022,7 @@ app.post('/api/productos/check-imagen', requiereRol('administrador'), (req, res,
 });
 
 // El formulario de alta solo crea productos nuevos; los existentes se editan por separado.
-app.post('/api/productos', requiereRol('administrador'), (req, res, next) => {
+app.post('/api/productos', requiereRol('administrador'), requiereAuditoriaInventario, (req, res, next) => {
   upload.single('imagen')(req, res, (err) => {
     if (err) return res.status(400).json({ ok: false, error: multerImageError(err) });
     next();
@@ -3166,7 +3276,7 @@ app.post('/api/admin/productos/validar-codigo-barras', requiereRol('administrado
 });
 
 // Editar producto (PUT) - Actualiza producto y maneja tallas sumando cantidades
-app.put('/api/admin/productos/:id', requiereRol('administrador'), requiereCodigoBarrasEdicionInventario, (req, res, next) => {
+app.put('/api/admin/productos/:id', requiereRol('administrador'), requiereAuditoriaInventario, requiereCodigoBarrasEdicionInventario, (req, res, next) => {
   upload.single('imagen')(req, res, (err) => {
     if (err) return res.status(400).json({ ok: false, message: multerImageError(err) });
     next();
@@ -3180,12 +3290,23 @@ app.put('/api/admin/productos/:id', requiereRol('administrador'), requiereCodigo
   const { marca, nombre, inventario_adicional, precio, id_categoria, id_proveedor, cantidades, codigo_barras, stock_minimo, precio_costo, unidad_medida, unidades_por_empaque } = body;
   const inventarioTexto = inventario_adicional == null ? '' : String(inventario_adicional).trim();
   const inventarioAdd = inventarioTexto === '' ? 0 : Number(inventarioTexto);
+  const motivoInventario = String(body.motivo_inventario || '').trim();
   if (!Number.isFinite(inventarioAdd) || inventarioAdd < 0) {
     if (req.file) safeUnlink(req.file.path);
     return res.status(400).json({
       ok: false,
       message: 'La cantidad adicional debe ser un número válido igual o mayor que cero.',
       error: 'La cantidad adicional debe ser un número válido igual o mayor que cero.'
+    });
+  }
+  const agregaTallas = Array.isArray(cantidades) && cantidades.some((item) => Number(item && item.cantidad) > 0);
+  if (motivoInventario.length > 255 || ((inventarioAdd > 0 || agregaTallas) && !motivoInventario)) {
+    if (req.file) safeUnlink(req.file.path);
+    return res.status(400).json({
+      ok: false,
+      message: motivoInventario.length > 255
+        ? 'El motivo del ajuste no puede superar 255 caracteres.'
+        : 'Indica el motivo para registrar el ajuste de inventario.'
     });
   }
   let conn;
@@ -3249,6 +3370,12 @@ app.put('/api/admin/productos/:id', requiereRol('administrador'), requiereCodigo
     // 2. Si se envió inventario_adicional, SUMAR al inventario total (no reemplazar)
     console.log(`[EDITAR PRODUCTO] Inventario adicional recibido: ${inventario_adicional} (convertido a: ${inventarioAdd})`);
     
+    await setInventoryMovementContext(conn, {
+      type: 'AJUSTE_MANUAL',
+      referenceId: id,
+      userId: Number(req.session && req.session.user && req.session.user.id) || null,
+      reason: motivoInventario || null
+    });
     if (inventarioAdd > 0) {
       const [currentInv] = await conn.query('SELECT inventario FROM productos WHERE id_producto = ?', [id]);
       const inventarioActual = Number(currentInv[0].inventario) || 0;
@@ -3316,6 +3443,7 @@ app.put('/api/admin/productos/:id', requiereRol('administrador'), requiereCodigo
       console.log(`[EDITAR PRODUCTO] No se enviaron cantidades por talla o el array está vacío`);
     }
     
+    await clearInventoryMovementContext(conn);
     await conn.commit();
     conn.release();
     
@@ -3325,11 +3453,16 @@ app.put('/api/admin/productos/:id', requiereRol('administrador'), requiereCodigo
   } catch (e) {
     if (req.file) safeUnlink(req.file.path);
     if (conn) {
-      try { 
-        await conn.rollback(); 
-        conn.release(); 
+      try {
+        await conn.rollback();
         console.log(`[EDITAR PRODUCTO] ✗ Transacción revertida por error`);
-      } catch (_) {}
+      } catch (rollbackError) {
+        console.error('[EDITAR PRODUCTO] No se pudo revertir la transacción:', rollbackError.message || rollbackError);
+      }
+      try { await clearInventoryMovementContext(conn); } catch (contextError) {
+        console.error('No se pudo limpiar el contexto de auditoría de inventario:', contextError.message || contextError);
+      }
+      conn.release();
     }
     console.error('[EDITAR PRODUCTO] ✗ Error:', e);
     if (e && (e.code === 'ER_DUP_ENTRY' || /Duplicate entry/i.test(String(e.message || '')))) {
@@ -3343,7 +3476,7 @@ app.put('/api/admin/productos/:id', requiereRol('administrador'), requiereCodigo
   }
 });
 // Eliminar producto (DELETE) - Ajustado para devolver {ok: true, success: true}
-app.delete('/api/admin/productos/:id', requiereRol('administrador'), async (req, res) => {
+app.delete('/api/admin/productos/:id', requiereRol('administrador'), requiereAuditoriaInventario, async (req, res) => {
   const id = Number(req.params.id);
   if (!id) return res.status(400).json({ ok: false, success: false, message: 'ID inválido' });
   let conn;
@@ -3506,7 +3639,7 @@ app.get('/api/admin/productos', requiereRol('administrador'), async (req, res) =
 });
 
 // Crear producto (POST)
-app.post('/api/admin/productos', requiereRol('administrador'), async (req, res) => {
+app.post('/api/admin/productos', requiereRol('administrador'), requiereAuditoriaInventario, async (req, res) => {
   const { nombre, descripcion, precio_venta, id_categoria } = req.body;
   // Usamos id_categoria: 1 como valor por defecto/ejemplo
   const final_id_categoria = id_categoria || 1; 
@@ -3559,7 +3692,7 @@ app.get('/api/admin/fugas', requiereRol('administrador'), async (req, res) => {
   }
 });
 
-app.post('/api/admin/fugas', requiereRol('administrador'), async (req, res) => {
+app.post('/api/admin/fugas', requiereRol('administrador'), requiereAuditoriaInventario, async (req, res) => {
   const tipo = String(req.body.tipo || '').trim().toUpperCase();
   const tiposValidos = new Set(['CONSUMO', 'DANIO', 'VENTA_ESPECIAL']);
   if (Array.isArray(req.body.items)) {
@@ -3917,6 +4050,23 @@ app.post('/api/admin/fugas', requiereRol('administrador'), async (req, res) => {
       conn.release();
       return res.status(409).json({ ok: false, error: `Existencias insuficientes. Disponibles: ${Number.isFinite(available) ? available : 0}.` });
     }
+    const [movement] = await conn.query(
+      `INSERT INTO fuga_movimientos
+        (id_producto, producto_nombre, codigo_barras, tipo, cantidad, id_talla,
+         talla_nombre, precio_unitario, monto_total, motivo, id_usuario)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+      [
+        idProducto, product.nombre, product.codigo_barras || null, tipo, cantidad,
+        idTalla, selectedSize ? selectedSize.talla_nombre : null, motivo || null, userId
+      ]
+    );
+    await setInventoryMovementContext(conn, {
+      type: tipo,
+      referenceId: movement.insertId,
+      userId,
+      cashRegisterId: Number(req.session && req.session.id_caja) || null,
+      reason: motivo || `Movimiento ${tipo}`
+    });
     if (idTalla) {
       const [sizeUpdate] = await conn.query(
         'UPDATE inventario SET cantidad = cantidad - ? WHERE id_producto = ? AND id_talla = ? AND cantidad >= ?',
@@ -3929,23 +4079,20 @@ app.post('/api/admin/fugas', requiereRol('administrador'), async (req, res) => {
       [cantidad, idProducto, cantidad]
     );
     if (!stockUpdate.affectedRows) throw new Error('No se pudo descontar el inventario del producto.');
-    const [movement] = await conn.query(
-      `INSERT INTO fuga_movimientos
-        (id_producto, producto_nombre, codigo_barras, tipo, cantidad, id_talla,
-         talla_nombre, precio_unitario, monto_total, motivo, id_usuario)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
-      [
-        idProducto, product.nombre, product.codigo_barras || null, tipo, cantidad,
-        idTalla, selectedSize ? selectedSize.talla_nombre : null, motivo || null, userId
-      ]
-    );
+    await clearInventoryMovementContext(conn);
     await conn.commit();
     conn.release();
     const stock_updates = await broadcastStockForProducts([idProducto]);
     return res.json({ ok: true, id_fuga: movement.insertId, stock_updates });
   } catch (e) {
     if (conn) {
-      try { await conn.rollback(); conn.release(); } catch (_) {}
+      try { await conn.rollback(); } catch (rollbackError) {
+        console.error('No se pudo revertir el movimiento de inventario:', rollbackError.message || rollbackError);
+      }
+      try { await clearInventoryMovementContext(conn); } catch (contextError) {
+        console.error('No se pudo limpiar el contexto de auditoría de inventario:', contextError.message || contextError);
+      }
+      conn.release();
     }
     console.error('Error al registrar movimiento de fuga:', e.message || e);
     return res.status(e.statusCode || 500).json({ ok: false, error: e.message || 'No se pudo registrar la salida.' });
@@ -4067,24 +4214,66 @@ app.get('/api/admin/ventas/:id', requiereRol('administrador'), async (req, res) 
 });
 
 // Eliminar venta (DELETE) - Reversa inventario y borra detalleventa + venta en transacción
-app.delete('/api/admin/ventas/:id', requiereRol('administrador'), async (req, res) => {
+app.delete('/api/admin/ventas/:id', requiereRol('administrador'), requiereAuditoriaInventario, async (req, res) => {
   const id = req.params.id;
   let conn;
   try {
     conn = await pool.getConnection();
     await conn.beginTransaction();
 
-    // Verificar existencia de la venta
-    const [ventaRows] = await conn.query('SELECT id_venta FROM ventas WHERE id_venta = ?', [id]);
+    const [ventaRows] = await conn.query('SELECT * FROM ventas WHERE id_venta = ? FOR UPDATE', [id]);
     if (!ventaRows || ventaRows.length === 0) {
+      await conn.rollback();
       await conn.release();
       return res.status(404).json({ ok: false, message: 'Venta no encontrada' });
     }
 
-    // Obtener detalle de la venta para revertir inventario
-    const [detalles] = await conn.query('SELECT id_detalle, id_producto, id_talla, cantidad, precio_unitario, descuento_unitario FROM detalleventa WHERE id_venta = ?', [id]);
+    const [detalles] = await conn.query('SELECT * FROM detalleventa WHERE id_venta = ? FOR UPDATE', [id]);
+    let devoluciones = [];
+    if (detalles.length > 0) {
+      const ids = detalles.map(d => d.id_detalle);
+      const placeholders = ids.map(_ => '?').join(',');
+      const [rows] = await conn.query(
+        `SELECT * FROM devoluciones WHERE id_detalle IN (${placeholders}) FOR UPDATE`,
+        ids
+      );
+      devoluciones = rows;
+    }
 
-    // Borrar devoluciones que referencian a los detalles de esta venta (evita error por FK)
+    const [pagos] = await tableExists(conn, 'venta_pagos')
+      ? await conn.query('SELECT * FROM venta_pagos WHERE id_venta = ? FOR UPDATE', [id])
+      : [[]];
+    const [movimientosCaja] = await tableExists(conn, 'movimientoscaja')
+      ? await conn.query('SELECT * FROM movimientoscaja WHERE referencia_id = ? FOR UPDATE', [id])
+      : [[]];
+    const idUsuarioAnula = Number(req.session && req.session.user && req.session.user.id) || null;
+    const motivo = String(req.body && req.body.motivo || 'Anulación administrativa').trim().slice(0, 255);
+    await conn.query(
+      `INSERT INTO ventas_archivadas (id_venta, datos_json, id_usuario_anula, motivo)
+       VALUES (?, ?, ?, ?)`,
+      [
+        id,
+        JSON.stringify({
+          venta: ventaRows[0],
+          detalles,
+          devoluciones,
+          pagos,
+          movimientos_caja: movimientosCaja
+        }),
+        idUsuarioAnula,
+        motivo
+      ]
+    );
+
+    await setInventoryMovementContext(conn, {
+      type: 'ANULACION_VENTA',
+      referenceId: id,
+      userId: idUsuarioAnula,
+      cashRegisterId: Number(ventaRows[0].id_caja) || null,
+      reason: motivo
+    });
+
+    // Archivar las devoluciones antes de quitarlas para conservar el detalle completo.
     if (detalles.length > 0) {
       const ids = detalles.map(d => d.id_detalle);
       const placeholders = ids.map(_ => '?').join(',');
@@ -4112,19 +4301,27 @@ app.delete('/api/admin/ventas/:id', requiereRol('administrador'), async (req, re
     await conn.query('DELETE FROM detalleventa WHERE id_venta = ?', [id]);
     const [delRes] = await conn.query('DELETE FROM ventas WHERE id_venta = ?', [id]);
     if (delRes.affectedRows === 0) {
+      await clearInventoryMovementContext(conn);
       await conn.rollback();
       await conn.release();
       return res.status(404).json({ ok: false, message: 'Venta no encontrada (al borrar)' });
     }
 
+    await clearInventoryMovementContext(conn);
     await conn.commit();
     await conn.release();
     const pids = (detalles || []).map((d) => d.id_producto).filter(Boolean);
     const stock_updates = await broadcastStockForProducts(pids);
-    return res.json({ ok: true, message: 'Venta eliminada y stock revertido', stock_updates });
+    return res.json({ ok: true, message: 'Venta anulada y archivada; stock revertido', stock_updates });
   } catch (e) {
     if (conn) {
-      try { await conn.rollback(); await conn.release(); } catch (_) {}
+      try { await conn.rollback(); } catch (rollbackError) {
+        console.error('No se pudo revertir la anulación de venta:', rollbackError.message || rollbackError);
+      }
+      try { await clearInventoryMovementContext(conn); } catch (contextError) {
+        console.error('No se pudo limpiar el contexto de auditoría de inventario:', contextError.message || contextError);
+      }
+      conn.release();
     }
     console.error('Error eliminar venta admin:', e.message || e);
     return res.status(500).json({ ok: false, message: 'Error del servidor al eliminar venta' });
@@ -4330,7 +4527,7 @@ app.post('/api/clientes', requiereRol('administrador'), async (req, res) => {
 // Implementar PUT y DELETE de forma similar si es necesario.
 
 // Registro de venta simple (AJUSTADO para coincidir con la llamada simple del front-end)
-app.post('/api/caja/venta', requiereRol('caja'), async (req, res) => {
+app.post('/api/caja/venta', requiereRol('caja'), requiereAuditoriaInventario, async (req, res) => {
   // Si el front envía un arreglo de items, procesamos la venta completa (con promociones)
   if (Array.isArray(req.body.items) && req.body.items.length > 0) {
     try {
@@ -4406,7 +4603,12 @@ app.post('/api/caja/venta', requiereRol('caja'), async (req, res) => {
 // ---------------- Ventas: validar stock y actualizar inventario ----------------
 // Ajustar para aceptar id_producto e id_talla (requerido) y decrementar inventario
 // (Esta ruta reemplaza la primera ruta fallida /api/ventas que estaba mezclada con la lógica antigua)
-app.post('/api/ventas', requiereRol('caja'), async (req, res) => {
+app.post('/api/ventas', requiereRol('caja'), requiereAuditoriaInventario, async (req, res) => {
+  const requestId = String(req.get('Idempotency-Key') || '').trim();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) {
+    return res.status(400).json({ ok: false, message: 'Falta una clave segura para evitar registrar dos veces el mismo cobro.' });
+  }
+  const requestHash = crypto.createHash('sha256').update(stableSerialize(req.body || {})).digest('hex');
   const {
     cliente_nombre, cliente_cedula, cliente_telefono, cliente_email,
     id_producto, id_talla, cantidad, precio_unitario, tipo_pago
@@ -4421,7 +4623,11 @@ app.post('/api/ventas', requiereRol('caja'), async (req, res) => {
     const id_caja = req.body.id_caja || (req.session && req.session.id_caja) || null;
     const userId = await resolveUserIdForVenta(req);
     if (req.session && req.session.user) req.session.user.id = userId;
-    const result = await procesarVenta(items, clienteData, tipo_pago || 'Efectivo', userId, { id_caja });
+    const result = await procesarVenta(items, clienteData, tipo_pago || 'Efectivo', userId, {
+      id_caja,
+      idempotencyKey: requestId,
+      idempotencyHash: requestHash
+    });
     res.json(Object.assign({ ok: true }, result));
   } catch (e) {
     console.error('Error al registrar venta (with promos):', e.message || e);
@@ -4431,19 +4637,59 @@ app.post('/api/ventas', requiereRol('caja'), async (req, res) => {
 
 // Registro de venta: endpoint directo para integraciones o llamadas administrativas
 // Rol: cualquiera (Admin o Caja)
-app.post('/api/ventas/registrar', requiereRol('cualquiera'), async (req, res) => {
+app.post('/api/ventas/registrar', requiereRol('cualquiera'), requiereAuditoriaInventario, async (req, res) => {
   const { id_cliente, id_usuario, total, detalles, tipo_pago } = req.body || {};
+  const requestId = String(req.get('Idempotency-Key') || '').trim();
 
   if (!Number.isSafeInteger(Number(id_usuario)) || Number(id_usuario) <= 0 ||
       !Number.isFinite(Number(total)) || Number(total) <= 0 ||
       !Array.isArray(detalles) || detalles.length === 0) {
     return res.status(400).json({ ok: false, error: 'Datos de venta incompletos. Se requieren id_usuario, total y detalles.' });
   }
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) {
+    return res.status(400).json({ ok: false, error: 'Falta una clave segura para evitar registrar dos veces la misma venta.' });
+  }
 
   let conn;
   try {
+    await ensureCajaVentaSolicitudesTable(pool);
     conn = await pool.getConnection();
     await conn.beginTransaction();
+    const requestHash = crypto.createHash('sha256').update(stableSerialize(req.body || {})).digest('hex');
+    try {
+      await conn.query(
+        'INSERT INTO caja_venta_solicitudes (request_id, request_hash) VALUES (?, ?)',
+        [requestId, requestHash]
+      );
+    } catch (e) {
+      if (e.code !== 'ER_DUP_ENTRY') throw e;
+      await conn.rollback();
+      conn.release();
+      conn = null;
+      const [rows] = await pool.query(
+        'SELECT request_hash, id_venta, response_json FROM caja_venta_solicitudes WHERE request_id = ? LIMIT 1',
+        [requestId]
+      );
+      if (!rows.length) throw new Error('No se pudo recuperar el resultado del intento de venta.');
+      if (rows[0].request_hash !== requestHash) {
+        return res.status(409).json({
+          ok: false,
+          idempotency_conflict: true,
+          id_venta: rows[0].id_venta || null,
+          error: `La clave ya corresponde a otra venta${rows[0].id_venta ? ` (#${rows[0].id_venta})` : ''}. Verifica ese intento antes de cobrar otro ticket.`
+        });
+      }
+      if (!rows[0].response_json) {
+        return res.status(409).json({ ok: false, error: 'El intento anterior todavía no tiene un resultado disponible. Reintenta en unos segundos.' });
+      }
+      try {
+        return res.json(JSON.parse(rows[0].response_json));
+      } catch (parseError) {
+        console.error('Respuesta de venta idempotente inválida:', parseError.message || parseError);
+        return res.status(500).json({ ok: false, error: 'No se pudo recuperar el resultado guardado de la venta.' });
+      }
+    }
+
     const items = detalles.map((item) => ({
       id_producto: Number(item.id_producto || item.id_producto_id || item.producto),
       id_talla: item.id_talla == null || item.id_talla === '' ? null : Number(item.id_talla),
@@ -4466,11 +4712,30 @@ app.post('/api/ventas/registrar', requiereRol('cualquiera'), async (req, res) =>
       );
     }
 
+    await setInventoryMovementContext(conn, {
+      type: 'VENTA',
+      referenceId: id_venta,
+      userId: Number(id_usuario),
+      cashRegisterId: Number(req.session && req.session.id_caja) || null,
+      reason: `Venta #${id_venta}`,
+      eventKey: requestId
+    });
     await decrementSaleStock(conn, stock);
+    const responseBody = { ok: true, message: 'Venta registrada exitosamente', id_venta };
+    const [requestUpdate] = await conn.query(
+      `UPDATE caja_venta_solicitudes
+       SET id_venta = ?, response_json = ?
+       WHERE request_id = ? AND request_hash = ?`,
+      [id_venta, JSON.stringify(responseBody), requestId, requestHash]
+    );
+    if (requestUpdate.affectedRows !== 1) {
+      throw new Error('No se pudo guardar la confirmación idempotente de la venta.');
+    }
+    await clearInventoryMovementContext(conn);
     await conn.commit();
     conn.release();
     conn = null;
-    return res.json({ ok: true, message: 'Venta registrada exitosamente', id_venta });
+    return res.json(responseBody);
   } catch (e) {
     if (conn) {
       try {
@@ -4478,6 +4743,11 @@ app.post('/api/ventas/registrar', requiereRol('cualquiera'), async (req, res) =>
       } catch (rollbackError) {
         console.error('No se pudo revertir la venta directa:', rollbackError.message || rollbackError);
       } finally {
+        try {
+          await clearInventoryMovementContext(conn);
+        } catch (contextError) {
+          console.error('No se pudo limpiar el contexto de auditoría de inventario:', contextError.message || contextError);
+        }
         conn.release();
       }
     }

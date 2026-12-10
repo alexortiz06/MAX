@@ -1184,7 +1184,7 @@ window.verDetalleVenta = function(id) {
 
 // Eliminar venta desde UI (admin)
 window.eliminarVentaAdmin = async function(id) {
-    if (!(await maxConfirm('¿Seguro que deseas eliminar la venta #' + id + '? Esto revertirá el stock y no se podrá deshacer.', { title: 'Eliminar venta', okText: 'Eliminar' }))) return;
+    if (!(await maxConfirm('¿Seguro que deseas anular la venta #' + id + '? Se conservará una copia del ticket y se revertirá el stock.', { title: 'Anular venta', okText: 'Anular' }))) return;
     try {
         const res = await fetch(`/api/admin/ventas/${id}`, {
             method: 'DELETE',
@@ -1199,7 +1199,7 @@ window.eliminarVentaAdmin = async function(id) {
 
         const data = await res.json();
         if (data.ok) {
-            alert('Venta eliminada y stock revertido');
+            alert(data.message || 'Venta anulada y archivada; stock revertido');
             cargarVentasAdmin();
             if (typeof window.cargarProductos === 'function') window.cargarProductos();
             if (typeof window.cargarProductosCompra === 'function') window.cargarProductosCompra();

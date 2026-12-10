@@ -161,6 +161,8 @@ document.addEventListener('DOMContentLoaded', () => {
         // Inicializar en 0 para que el usuario ingrese la cantidad adicional que quiere sumar
         document.getElementById('editInventario').value = '';
         document.getElementById('editInventario').placeholder = '0'; // Cantidad adicional a sumar
+        const editInventarioMotivo = document.getElementById('editInventarioMotivo');
+        if (editInventarioMotivo) editInventarioMotivo.value = '';
         document.getElementById('editPrecio').value = prod.precio_venta;
         if (window.MaxIva && typeof window.MaxIva.updatePrecioPublicoPreview === 'function') {
             window.MaxIva.updatePrecioPublicoPreview();
@@ -297,12 +299,21 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 });
             }
+            const motivoInventarioEl = document.getElementById('editInventarioMotivo');
+            const motivoInventario = motivoInventarioEl ? motivoInventarioEl.value.trim() : '';
+            if ((inventario_adicional > 0 || cantidades.length > 0) && !motivoInventario) {
+                if (typeof showAdminToast === 'function') showAdminToast('Indica el motivo para registrar el ajuste de inventario.', 'error');
+                else alert('Indica el motivo para registrar el ajuste de inventario.');
+                if (typeof recoverKeyboardFocus === 'function') recoverKeyboardFocus('editInventarioMotivo');
+                return;
+            }
             
             // Preparar FormData (soporta imagen)
             const fd = new FormData();
             fd.append('marca', marca);
             fd.append('nombre', nombre);
             fd.append('inventario_adicional', String(inventario_adicional));
+            fd.append('motivo_inventario', motivoInventario);
             fd.append('precio', String(precio));
             fd.append('id_categoria', id_categoria);
             fd.append('id_proveedor', id_proveedor);
@@ -1204,6 +1215,32 @@ document.addEventListener('DOMContentLoaded', () => {
     let categoriasDisponibles = [];
     let categoriaMap = {};
 
+    function obtenerClaveIntentoVenta(idCaja) {
+        const storageKey = `max_pos_pending_sale:${idCaja || 'principal'}`;
+        try {
+            let requestId = localStorage.getItem(storageKey);
+            if (!requestId) {
+                const cryptoApi = window.crypto;
+                if (!cryptoApi || typeof cryptoApi.getRandomValues !== 'function') {
+                    throw new Error('Este navegador no permite crear una clave segura para el cobro.');
+                }
+                if (typeof cryptoApi.randomUUID === 'function') {
+                    requestId = cryptoApi.randomUUID();
+                } else {
+                    const bytes = cryptoApi.getRandomValues(new Uint8Array(16));
+                    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+                    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+                    const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+                    requestId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+                }
+                localStorage.setItem(storageKey, requestId);
+            }
+            return { storageKey, requestId };
+        } catch (error) {
+            throw new Error(error.message || 'No se pudo guardar la clave segura del cobro.');
+        }
+    }
+
     const LOGIN_FORM_HTML = `
         <h2>Acceso al sistema</h2>
         <p class="login-sub">Administración y puntos de venta</p>
@@ -1814,8 +1851,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 alert('Completa todos los campos del cliente, agrega productos al carrito y selecciona el tipo de pago.');
                 return;
             }
-            // 1) Validar stock actual PARA TODO EL CARRITO antes de enviar cualquier venta.
+            btnPagarVenta.disabled = true;
             try {
+                // 1) Validar stock actual para todo el carrito antes de enviar la venta atomica.
                 for (const item of carrito) {
                     // Obtener estado actual del producto (incluye tallas)
                     const resCheck = await fetch(`/api/productos/${encodeURIComponent(item.idProd)}`);
@@ -1836,66 +1874,67 @@ document.addEventListener('DOMContentLoaded', () => {
                         return;
                     }
                 }
-            } catch (e) {
-                console.error('Error al validar stock antes de venta:', e);
-                alert('Error de conexión al verificar stock. Intenta de nuevo.');
-                return;
-            }
 
-            // 2) Si todas las líneas pasan la validación, proceder a registrar cada venta individualmente.
-            let ok = true;
-            for (const item of carrito) {
+                const idCaja = localStorage.getItem('pos_id_caja') || null;
+                const { storageKey, requestId } = obtenerClaveIntentoVenta(idCaja);
                 const body = {
+                    id_caja: idCaja ? Number(idCaja) : null,
+                    items: carrito.map((item) => ({
+                        id_producto: Number(item.idProd),
+                        id_talla: item.idTalla == null ? null : Number(item.idTalla),
+                        cantidad: Number(item.cantidad),
+                        precio_unitario: Number(item.precio),
+                        idCategoria: item.idCategoria || null,
+                        id_categoria: item.idCategoria || null
+                    })),
                     cliente_nombre,
                     cliente_cedula,
                     cliente_telefono,
                     cliente_email,
-                    id_producto: item.idProd,
-                    id_talla: item.idTalla,
-                    cantidad: item.cantidad,
-                    precio_unitario: item.precio,
-                    idCategoria: item.idCategoria || null,
                     tipo_pago
                 };
-                try {
-                    const res = await fetch('/api/ventas', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(body),
-                        credentials: 'include'
-                    });
-                    const data = await res.json();
-                    if (!data.ok) {
-                        ok = false;
-                        console.error('Error al registrar venta de producto:', item.nombreProd, data.message || data.error);
-                        alert('Error en venta: ' + (data.message || data.error || 'Revise la consola.'));
-                        // No continuar con más envíos si uno falla
-                        break;
+
+                const res = await fetch('/api/caja/venta', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Idempotency-Key': requestId
+                    },
+                    body: JSON.stringify(body),
+                    credentials: 'include'
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.ok) {
+                    if (data.idempotency_conflict) {
+                        alert(`${data.message || data.error}\n\nNo se hizo un cobro nuevo. Verifica primero el historial de ventas antes de continuar.`);
                     } else {
-                        // Si el servidor indica que la talla quedó agotada, informarlo al usuario
-                        if (data.agotado) {
-                            alert(`Atención: La talla ${item.nombreTalla} del producto ${item.marcaProd} - ${item.nombreProd} se ha agotado.`);
-                        }
+                        alert('No se pudo confirmar la venta: ' + (data.message || data.error || 'Error del servidor. Conserva el carrito y reintenta el mismo cobro.'));
                     }
-                } catch (e) { 
-                    ok = false; 
-                    console.error('Error de conexión al registrar venta:', e);
-                    alert('Error de conexión al registrar venta. Intenta de nuevo.');
-                    break;
+                    return;
                 }
-            }
-            if (ok) {
-                alert('Venta registrada correctamente.');
+
+                let claveLimpiada = true;
+                try {
+                    if (localStorage.getItem(storageKey) === requestId) localStorage.removeItem(storageKey);
+                } catch (error) {
+                    claveLimpiada = false;
+                    console.error('No se pudo limpiar la clave del intento de venta:', error);
+                }
                 carrito = [];
                 renderCarrito();
                 formVentaCaja.reset();
                 inputTotalDolar.value = '';
                 inputTotalBs.value = '';
-                cargarProductosCaja(); 
-            } else {
-                // Si hubo un fallo parcial, actualizar catálogo y dejar el carrito para que el usuario lo corrija.
-                alert('Ocurrió un error al registrar una o más ventas. Revise la consola para detalles.');
                 cargarProductosCaja();
+                alert(claveLimpiada
+                    ? 'Venta registrada correctamente.'
+                    : `Venta #${data.id_venta} registrada. No se pudo limpiar la clave del cobro; verifica el historial antes de cobrar otra vez.`);
+            } catch (e) {
+                console.error('Error al validar o registrar venta:', e);
+                alert('No se pudo confirmar la venta. No cierres ni cambies este carrito; reintentar el mismo cobro es seguro.');
+                cargarProductosCaja();
+            } finally {
+                btnPagarVenta.disabled = false;
             }
         });
     }
