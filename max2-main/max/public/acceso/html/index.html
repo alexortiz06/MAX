@@ -10,15 +10,26 @@
   <link rel="apple-touch-icon" href="/imagen/images.png"/>
   <title>MAX — Iniciar sesión</title>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700;800&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="index.css">
+  <link rel="stylesheet" href="index.css?v=3">
   <script src="max-theme.js"></script>
   <script src="max-ui-dialogs.js?v=209"></script>
   <script src="max-pwa.js"></script>
 </head>
 <body>
   <div id="app" class="container">
-    <aside class="login-brand" aria-hidden="true">
-      <img class="login-brand-img" src="imagen/images.png" alt="MAX">
+    <aside class="login-brand">
+      <span class="brand-pill">ERP comercial</span>
+      <div class="brand-hero">
+        <div class="login-wordmark" role="img" aria-label="MAX">
+          <span class="wm-letter wm-m" aria-hidden="true">M</span><span class="wm-letter wm-a" aria-hidden="true">A</span><span class="wm-letter wm-x" aria-hidden="true">X</span><span class="wm-caret" aria-hidden="true"></span>
+        </div>
+        <p class="brand-desc">Sistema local de inventario y ventas</p>
+      </div>
+      <ul class="brand-values">
+        <li>Confort</li>
+        <li>Velocidad</li>
+        <li>Control absoluto</li>
+      </ul>
     </aside>
     <main class="card">
       <header class="header" style="display:none;">
