@@ -45,7 +45,8 @@ const DEFAULT_SETUP_EDITION = {
     iva: true,
     cashClosing: true,
     priceControl: true,
-    invoiceHistoryPreview: true
+    invoiceHistoryPreview: true,
+    correctedReturns: false
   }
 };
 
@@ -76,6 +77,7 @@ function loadSetupEdition() {
 }
 
 const setupEdition = loadSetupEdition();
+let ventasCorreccionesSchemaAvailable = false;
 
 function requiereSetupFeature(feature) {
   return (_req, res, next) => {
@@ -724,6 +726,56 @@ async function decrementSaleStock(conn, stock) {
 }
 
 // Helper: procesar venta (reusable por /api/ventas y /api/caja/venta)
+function normalizeAndValidateSalePayments(pagosInput, totalVenta, tasaGeneral) {
+  const total = Number(totalVenta);
+  if (!Number.isFinite(total) || total <= 0) {
+    throw errorVenta('El total de la venta no es válido.', 400);
+  }
+
+  const pagos = Array.isArray(pagosInput) ? pagosInput : [];
+  if (pagos.length === 0) return [];
+
+  const tasa = Number(tasaGeneral) > 0 ? Number(tasaGeneral) : 0;
+  const normalized = pagos.map((pago) => {
+    const forma = String(pago && (pago.forma_pago || pago.forma) || '').trim();
+    if (!forma) throw errorVenta('Falta la forma de pago en el desglose.', 400);
+
+    const tasaLinea = Number(pago.tasa) > 0 ? Number(pago.tasa) : tasa;
+    let montoUsd = Number(pago.monto_usd);
+    let montoBs = Number(pago.monto_bs);
+    montoUsd = Number.isFinite(montoUsd) && montoUsd > 0 ? montoUsd : 0;
+    montoBs = Number.isFinite(montoBs) && montoBs > 0 ? montoBs : 0;
+
+    if (montoUsd > 0 && montoBs > 0 && tasaLinea > 0) {
+      const montoUsdPorBs = montoBs / tasaLinea;
+      if (Math.abs(montoUsdPorBs - montoUsd) > 0.02) {
+        throw errorVenta(
+          `Los montos en dólares y bolívares no coinciden para ${forma}.`,
+          400
+        );
+      }
+    }
+    if (!(montoUsd > 0) && montoBs > 0 && tasaLinea > 0) montoUsd = montoBs / tasaLinea;
+    if (!(montoBs > 0) && montoUsd > 0 && tasaLinea > 0) montoBs = montoUsd * tasaLinea;
+
+    montoUsd = Number(montoUsd.toFixed(4));
+    montoBs = Number(montoBs.toFixed(4));
+    if (!(montoUsd > 0) && !(montoBs > 0)) {
+      throw errorVenta(`El monto de ${forma} no es válido.`, 400);
+    }
+    return { forma_pago: forma, monto_usd: montoUsd, monto_bs: montoBs, tasa: tasaLinea || null };
+  });
+
+  const sumaUsd = normalized.reduce((sum, pago) => sum + pago.monto_usd, 0);
+  if (Math.abs(sumaUsd - total) > 0.011) {
+    throw errorVenta(
+      `El desglose de pagos no cuadra con la venta: $${sumaUsd.toFixed(2)} pagados de $${total.toFixed(2)}.`,
+      400
+    );
+  }
+  return normalized;
+}
+
 async function procesarVenta(itemsInput, clienteData, tipo_pago, userId, options = {}) {
   await ensureIvaSchema(pool);
   await ensureVentaPagosTable(pool);
@@ -1096,24 +1148,16 @@ async function procesarVentaEnTransaccion(conn, itemsInput, clienteData, tipo_pa
   }
 
   // Desglose de formas de pago
-  const pagos = Array.isArray(options.pagos) ? options.pagos : [];
   const tasaPago = Number(options.tasa || 0);
   if (!(await tableExists(conn, 'venta_pagos'))) {
     throw new Error('No se pudo guardar la forma de pago: falta la tabla venta_pagos.');
   }
+  const pagos = normalizeAndValidateSalePayments(options.pagos, totalFinal, tasaPago);
   if (pagos.length) {
     for (const p of pagos) {
-      const forma = String(p.forma_pago || p.forma || '').trim();
-      let montoUsd = Number(p.monto_usd);
-      let montoBs = Number(p.monto_bs);
-      if (!(montoUsd > 0) && montoBs > 0 && tasaPago > 0) montoUsd = montoBs / tasaPago;
-      if (!(montoBs > 0) && montoUsd > 0 && tasaPago > 0) montoBs = montoUsd * tasaPago;
-      if (!forma || (!(montoUsd > 0) && !(montoBs > 0))) {
-        throw new Error('No se pudo guardar el desglose: falta la forma de pago o el monto.');
-      }
       await conn.query(
         'INSERT INTO venta_pagos (id_venta, forma_pago, monto_usd, monto_bs, tasa) VALUES (?, ?, ?, ?, ?)',
-        [id_venta, forma, montoUsd || 0, montoBs || 0, tasaPago || null]
+        [id_venta, p.forma_pago, p.monto_usd, p.monto_bs, p.tasa]
       );
     }
   } else {
@@ -1394,19 +1438,78 @@ async function ensureDevolucionesSchema(poolConn) {
   try { await ensureDevolucionesSchema(pool); } catch (_) {}
 })();
 
+async function ensureVentasCorreccionesSchema(db = pool) {
+  if (!setupEdition.features.correctedReturns) {
+    ventasCorreccionesSchemaAvailable = await tableExists(db, 'ventas_correcciones');
+    return;
+  }
+  await ensureDevolucionesSchema(db);
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS ventas_correcciones (
+      id_venta_anterior INT(11) NOT NULL,
+      id_venta_corregida INT(11) NOT NULL,
+      id_venta_raiz INT(11) NOT NULL,
+      id_devolucion INT(11) NOT NULL,
+      tipo_operacion ENUM('DEVOLUCION','CAMBIO') NOT NULL,
+      request_id CHAR(36) NOT NULL,
+      request_hash CHAR(64) NOT NULL,
+      response_json LONGTEXT DEFAULT NULL,
+      id_usuario INT(11) DEFAULT NULL,
+      fecha_hora DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id_venta_anterior),
+      UNIQUE KEY uq_ventas_correcciones_nueva (id_venta_corregida),
+      UNIQUE KEY uq_ventas_correcciones_request (request_id),
+      KEY idx_ventas_correcciones_raiz (id_venta_raiz),
+      KEY idx_ventas_correcciones_devolucion (id_devolucion)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+  `);
+  if (!(await columnExists(db, 'detalleventa', 'id_detalle_origen'))) {
+    await db.query('ALTER TABLE detalleventa ADD COLUMN id_detalle_origen INT(11) DEFAULT NULL');
+  }
+  ventasCorreccionesSchemaAvailable = true;
+}
+
+function activeSalePredicate(alias = 'v') {
+  if (!ventasCorreccionesSchemaAvailable) return '1 = 1';
+  return `NOT EXISTS (
+    SELECT 1 FROM ventas_correcciones vc
+    WHERE vc.id_venta_anterior = ${alias}.id_venta
+  )`;
+}
+
+async function resolveCurrentSale(db, idVenta) {
+  let currentId = Number(idVenta);
+  const visited = new Set();
+  while (currentId > 0) {
+    if (visited.has(currentId)) throw new Error('Se detectó un ciclo en el historial de facturas corregidas.');
+    visited.add(currentId);
+    const [[next]] = await db.query(
+      'SELECT id_venta_corregida FROM ventas_correcciones WHERE id_venta_anterior = ? LIMIT 1',
+      [currentId]
+    );
+    if (!next) return { id_venta: currentId, chain: [...visited] };
+    currentId = Number(next.id_venta_corregida);
+    if (visited.size > 100) throw new Error('El historial de correcciones excede el límite permitido.');
+  }
+  throw new Error('Número de factura inválido.');
+}
+
 async function detallesVentaParaDevolucion(idVenta) {
   const [cols] = await pool.query(
     "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'detalleventa'"
   );
   const names = (cols || []).map((c) => c.COLUMN_NAME);
   const hasDesc = names.includes('descuento_unitario');
+  const hasDetailOrigin = setupEdition.features.correctedReturns && names.includes('id_detalle_origen');
   const descSql = hasDesc ? ', COALESCE(d.descuento_unitario, 0) AS descuento_unitario' : ', 0 AS descuento_unitario';
   const [det] = await pool.query(
     `SELECT d.id_detalle, d.id_producto, d.id_talla, d.cantidad, d.precio_unitario
+            ${hasDetailOrigin ? ', d.id_detalle_origen' : ', NULL AS id_detalle_origen'}
             ${descSql},
             COALESCE(t.nombre, '-') AS nombre_talla,
             COALESCE(p.nombre, p.marca, 'Producto') AS nombre_producto,
-            COALESCE((SELECT SUM(dev.cantidad) FROM devoluciones dev WHERE dev.id_detalle = d.id_detalle), 0) AS devuelta
+            COALESCE((SELECT SUM(dev.cantidad) FROM devoluciones dev
+                      WHERE dev.id_detalle = COALESCE(d.id_detalle_origen, d.id_detalle)), 0) AS devuelta
      FROM detalleventa d
      LEFT JOIN productos p ON p.id_producto = d.id_producto
      LEFT JOIN tallas t ON t.id_talla = d.id_talla
@@ -1417,18 +1520,20 @@ async function detallesVentaParaDevolucion(idVenta) {
   return (det || []).map((d) => {
     const cantidad = Number(d.cantidad || 0);
     const devuelta = Number(d.devuelta || 0);
-    const disponible = Math.max(0, cantidad - devuelta);
+    const detalleCorregido = d.id_detalle_origen != null;
+    const disponible = Math.max(0, detalleCorregido ? cantidad : cantidad - devuelta);
     const precioUnit = Number(d.precio_unitario || 0);
     const descUnit = Number(d.descuento_unitario || 0);
     const precio_neto = Math.max(0, precioUnit - descUnit);
     return {
       id_detalle: d.id_detalle,
+      id_detalle_origen: d.id_detalle_origen,
       id_producto: d.id_producto,
       id_talla: d.id_talla,
       nombre_producto: d.nombre_producto,
       nombre_talla: d.nombre_talla,
       cantidad,
-      devuelta,
+      devuelta: detalleCorregido ? 0 : devuelta,
       disponible,
       precio_unitario: precioUnit,
       precio_neto
@@ -2156,28 +2261,52 @@ app.put('/api/admin/config/iva', requiereRol('administrador'), async (req, res) 
 app.get('/api/devoluciones/venta', requiereRol('cualquiera'), async (req, res) => {
   try {
     await ensureDevolucionesSchema(pool);
+    await ensureVentasCorreccionesSchema(pool);
     const hasIvaPct = await columnExists(pool, 'ventas', 'iva_porcentaje');
     const id_venta = req.query.id_venta ? Number(req.query.id_venta) : null;
     if (!id_venta || !Number.isFinite(id_venta) || id_venta <= 0) {
       return res.json({ ok: false, ventas: [], error: 'Número de venta inválido' });
     }
 
+    let idVentaActual = id_venta;
+    let idVentaRaiz = id_venta;
+    if (setupEdition.features.correctedReturns) {
+      const currentSale = await resolveCurrentSale(pool, id_venta);
+      idVentaActual = currentSale.id_venta;
+      const [[rootRow]] = await pool.query(
+        'SELECT id_venta_raiz FROM ventas_correcciones WHERE id_venta_corregida = ? LIMIT 1',
+        [idVentaActual]
+      );
+      idVentaRaiz = Number(rootRow && rootRow.id_venta_raiz) || idVentaActual;
+    }
     const [ventasRows] = await pool.query(
       `SELECT id_venta, fecha_hora, total_venta, tipo_pago, id_cliente,
               ${hasIvaPct ? 'COALESCE(iva_porcentaje, 0)' : '0'} AS iva_porcentaje
        FROM ventas WHERE id_venta = ? LIMIT 1`,
-      [id_venta]
+      [idVentaActual]
     );
     if (!ventasRows || ventasRows.length === 0) {
       return res.json({ ok: true, ventas: [], error: 'No hay un ticket con ese número' });
     }
 
     const venta = ventasRows[0];
-    const fechaVenta = new Date(venta.fecha_hora);
+    let rootSale = null;
+    if (setupEdition.features.correctedReturns) {
+      [[rootSale]] = await pool.query(
+        'SELECT fecha_hora FROM ventas WHERE id_venta = ? LIMIT 1',
+        [idVentaRaiz]
+      );
+    }
+    const fechaVenta = new Date(rootSale && rootSale.fecha_hora || venta.fecha_hora);
     const horasTranscurridas = Number.isNaN(fechaVenta.getTime())
       ? 0
       : (Date.now() - fechaVenta.getTime()) / (1000 * 60 * 60);
     const fuera_de_plazo = horasTranscurridas > 48;
+    if (setupEdition.features.correctedReturns) {
+      venta.id_venta_solicitada = id_venta;
+      venta.id_venta_raiz = idVentaRaiz;
+      venta.factura_corregida = idVentaActual !== id_venta;
+    }
     venta.fuera_de_plazo = fuera_de_plazo;
     venta.horas_restantes = Math.max(0, 48 - horasTranscurridas);
     venta.detalles = await detallesVentaParaDevolucion(venta.id_venta);
@@ -2191,6 +2320,7 @@ app.get('/api/devoluciones/venta', requiereRol('cualquiera'), async (req, res) =
 // Mantener endpoint anterior por compatibilidad (deprecated)
 app.get('/api/devoluciones/ventas-cliente', requiereRol('cualquiera'), async (req, res) => {
   try {
+    await ensureVentasCorreccionesSchema(pool);
     const cedula = req.query.cedula ? String(req.query.cedula).trim() : '';
     if (!cedula) return res.json({ ok: false, ventas: [] });
     const [cliRows] = await pool.query('SELECT id_cliente, nombre FROM clientes WHERE cedula = ? LIMIT 1', [cedula]);
@@ -2199,7 +2329,10 @@ app.get('/api/devoluciones/ventas-cliente', requiereRol('cualquiera'), async (re
 
     // Ventas del cliente
     const [ventas] = await pool.query(
-      `SELECT id_venta, fecha_hora, total_venta, tipo_pago FROM ventas WHERE id_cliente = ? ORDER BY fecha_hora DESC LIMIT 200`,
+      `SELECT v.id_venta, v.fecha_hora, v.total_venta, v.tipo_pago
+       FROM ventas v
+       WHERE v.id_cliente = ? AND ${activeSalePredicate('v')}
+       ORDER BY v.fecha_hora DESC LIMIT 200`,
       [id_cliente]
     );
 
@@ -2255,7 +2388,529 @@ app.get('/api/devoluciones/ventas-cliente', requiereRol('cualquiera'), async (re
   }
 });
 
-// Registrar devolución de una línea de venta (parcial o total)
+// La ruta antigua se conserva solo para responder de forma segura a clientes desactualizados.
+if (setupEdition.features.correctedReturns) {
+  app.post('/api/devoluciones/legacy', requiereRol('cualquiera'), async (req, res) => {
+    return res.status(410).json({
+      ok: false,
+      error: 'Esta ruta ya no está habilitada. Actualiza la caja para registrar devoluciones con factura corregida.'
+    });
+  });
+}
+
+async function procesarDevolucionCorregida(req, res) {
+  const body = req.body || {};
+  const idDetalle = Number(body.id_detalle);
+  const cantidad = Number(body.cantidad);
+  const tipoOperacion = String(body.tipo_operacion || 'DEVOLUCION').toUpperCase();
+  const itemsCambio = Array.isArray(body.items_cambio) ? body.items_cambio : [];
+  const settlement = body.liquidacion && typeof body.liquidacion === 'object' ? body.liquidacion : {};
+  const formaAjuste = String(settlement.forma_pago || '').trim();
+  const monedaAjuste = String(settlement.moneda || '').toLowerCase();
+  const tasa = Number(body.tasa_dolar);
+  const requestId = String(req.get('Idempotency-Key') || '').trim();
+  const requestHash = crypto.createHash('sha256').update(stableSerialize(body)).digest('hex');
+  if (!Number.isSafeInteger(idDetalle) || idDetalle <= 0 ||
+      !Number.isFinite(cantidad) || cantidad <= 0 ||
+      Math.abs(cantidad * 1_000_000 - Math.round(cantidad * 1_000_000)) > 0.000001) {
+    return res.status(400).json({ ok: false, error: 'El producto y la cantidad de devolución no son válidos.' });
+  }
+  if (!['DEVOLUCION', 'CAMBIO'].includes(tipoOperacion) ||
+      (tipoOperacion === 'DEVOLUCION' && itemsCambio.length > 0) ||
+      (tipoOperacion === 'CAMBIO' && (itemsCambio.length === 0 || itemsCambio.length > 30))) {
+    return res.status(400).json({ ok: false, error: 'Selecciona una devolución o un cambio con al menos un producto nuevo.' });
+  }
+  if (itemsCambio.some((item) =>
+    !Number.isSafeInteger(Number(item && item.id_producto)) ||
+    Number(item.id_producto) <= 0 ||
+    !Number.isFinite(Number(item.cantidad)) ||
+    Number(item.cantidad) <= 0 ||
+    (item.id_talla != null && item.id_talla !== '' &&
+      (!Number.isSafeInteger(Number(item.id_talla)) || Number(item.id_talla) <= 0))
+  )) {
+    return res.status(400).json({ ok: false, error: 'Uno de los productos del cambio tiene datos inválidos.' });
+  }
+  if (!Number.isFinite(tasa) || tasa <= 0) {
+    return res.status(400).json({ ok: false, error: 'No hay una tasa de cambio válida para emitir la factura corregida.' });
+  }
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) {
+    return res.status(400).json({ ok: false, error: 'Falta una clave segura para evitar registrar dos veces la operación.' });
+  }
+
+  let conn;
+  try {
+    await ensureVentasCorreccionesSchema(pool);
+    await ensureVentaPagosTable(pool);
+    const [existing] = await pool.query(
+      'SELECT request_hash, response_json FROM ventas_correcciones WHERE request_id = ? LIMIT 1',
+      [requestId]
+    );
+    if (existing.length) {
+      if (existing[0].request_hash !== requestHash) {
+        return res.status(409).json({ ok: false, error: 'La clave de reintento ya corresponde a otra devolución o cambio.' });
+      }
+      if (!existing[0].response_json) {
+        return res.status(409).json({ ok: false, error: 'La operación anterior todavía no tiene un resultado disponible. Reintenta en unos segundos.' });
+      }
+      return res.json(JSON.parse(existing[0].response_json));
+    }
+
+    conn = await pool.getConnection();
+    await clearInventoryMovementContext(conn);
+    await conn.beginTransaction();
+
+    const [[detail]] = await conn.query(
+      'SELECT * FROM detalleventa WHERE id_detalle = ? FOR UPDATE',
+      [idDetalle]
+    );
+    if (!detail) throw errorVenta('Producto de la factura no encontrado.', 404);
+    const idVentaAnterior = Number(detail.id_venta);
+    const [[sale]] = await conn.query('SELECT * FROM ventas WHERE id_venta = ? FOR UPDATE', [idVentaAnterior]);
+    if (!sale) throw errorVenta('La factura ya no está disponible.', 404);
+    const [[successor]] = await conn.query(
+      'SELECT id_venta_corregida FROM ventas_correcciones WHERE id_venta_anterior = ? LIMIT 1',
+      [idVentaAnterior]
+    );
+    if (successor) throw errorVenta('Esta factura ya fue corregida. Busca nuevamente el ticket para continuar desde la factura vigente.', 409);
+
+    const [[previousCorrection]] = await conn.query(
+      'SELECT id_venta_raiz FROM ventas_correcciones WHERE id_venta_corregida = ? LIMIT 1',
+      [idVentaAnterior]
+    );
+    const idVentaRaiz = Number(previousCorrection && previousCorrection.id_venta_raiz) || idVentaAnterior;
+    const [[rootSale]] = await conn.query('SELECT fecha_hora FROM ventas WHERE id_venta = ? LIMIT 1', [idVentaRaiz]);
+    const elapsedHours = rootSale && rootSale.fecha_hora
+      ? (Date.now() - new Date(rootSale.fecha_hora).getTime()) / 3_600_000
+      : Number.POSITIVE_INFINITY;
+    if (!Number.isFinite(elapsedHours) || elapsedHours > 48) {
+      throw errorVenta('Esta venta tiene más de 48 horas. Ya no se puede devolver.', 400);
+    }
+
+    const hasDetailOrigin = await columnExists(conn, 'detalleventa', 'id_detalle_origen');
+    const hasDiscountUnit = await columnExists(conn, 'detalleventa', 'descuento_unitario');
+    const hasDiscountTotal = await columnExists(conn, 'detalleventa', 'descuento_total');
+    const hasProductSnapshot = await columnExists(conn, 'detalleventa', 'producto_nombre');
+    const [[lockedDetail]] = await conn.query(
+      'SELECT * FROM detalleventa WHERE id_detalle = ? AND id_venta = ? LIMIT 1',
+      [idDetalle, idVentaAnterior]
+    );
+    if (!lockedDetail) throw errorVenta('La línea seleccionada ya no pertenece a esta factura.', 409);
+    const rootDetailId = hasDetailOrigin && lockedDetail.id_detalle_origen
+      ? Number(lockedDetail.id_detalle_origen)
+      : Number(lockedDetail.id_detalle);
+
+    const [currentDetails] = await conn.query(
+      'SELECT * FROM detalleventa WHERE id_venta = ? ORDER BY id_detalle FOR UPDATE',
+      [idVentaAnterior]
+    );
+    const rootDetailIds = [...new Set(currentDetails.map((row) =>
+      Number(hasDetailOrigin && row.id_detalle_origen ? row.id_detalle_origen : row.id_detalle)
+    ))];
+    const [returnRows] = rootDetailIds.length
+      ? await conn.query(
+          `SELECT id_detalle, COALESCE(SUM(cantidad), 0) AS cantidad_devuelta
+           FROM devoluciones WHERE id_detalle IN (${rootDetailIds.map(() => '?').join(',')})
+           GROUP BY id_detalle`,
+          rootDetailIds
+        )
+      : [[]];
+    const returnedByRoot = new Map(returnRows.map((row) => [
+      Number(row.id_detalle),
+      Number(row.cantidad_devuelta || 0)
+    ]));
+    const alreadyReturned = returnedByRoot.get(rootDetailId) || 0;
+    const lineIsCorrected = hasDetailOrigin && lockedDetail.id_detalle_origen != null;
+    const available = Math.max(0, Number(lockedDetail.cantidad || 0) - (lineIsCorrected ? 0 : alreadyReturned));
+    if (cantidad > available + 1e-9) {
+      throw errorVenta(`La cantidad supera lo disponible (${available}). Actualiza la factura antes de continuar.`, 409);
+    }
+
+    const idUsuario = Number(req.session && req.session.user && req.session.user.id);
+    if (!Number.isSafeInteger(idUsuario) || idUsuario <= 0) {
+      throw errorVenta('No se pudo identificar al usuario que registra la devolución.', 401);
+    }
+    const idCaja = Number(req.session && req.session.id_caja) || null;
+    const roundMoney = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
+    const ivaPorcentaje = Math.max(0, Number(sale.iva_porcentaje || 0));
+    const productIds = [...new Set(currentDetails.map((row) => Number(row.id_producto)).filter((id) => id > 0))];
+    const productNames = new Map();
+    if (productIds.length) {
+      const [products] = await conn.query(
+        `SELECT id_producto, nombre, marca FROM productos WHERE id_producto IN (${productIds.map(() => '?').join(',')})`,
+        productIds
+      );
+      for (const product of products) {
+        productNames.set(Number(product.id_producto), product.marca
+          ? `${product.marca} - ${product.nombre}`
+          : product.nombre);
+      }
+    }
+
+    const correctedLines = [];
+    for (const row of currentDetails) {
+      const rootId = hasDetailOrigin && row.id_detalle_origen
+        ? Number(row.id_detalle_origen)
+        : Number(row.id_detalle);
+      const returnsAlreadyIncluded = hasDetailOrigin && row.id_detalle_origen
+        ? 0
+        : (returnedByRoot.get(rootId) || 0);
+      const thisReturn = Number(row.id_detalle) === idDetalle ? cantidad : 0;
+      const remaining = Number((Number(row.cantidad || 0) - returnsAlreadyIncluded - thisReturn).toFixed(6));
+      if (remaining <= 1e-9) continue;
+      const discountUnit = hasDiscountUnit
+        ? Number(row.descuento_unitario || 0)
+        : (hasDiscountTotal && Number(row.cantidad) > 0
+          ? Number(row.descuento_total || 0) / Number(row.cantidad)
+          : 0);
+      correctedLines.push({
+        id_producto: Number(row.id_producto),
+        id_talla: row.id_talla == null ? null : Number(row.id_talla),
+        cantidad: remaining,
+        precio_unitario: Number(row.precio_unitario || 0),
+        descuento_unitario: discountUnit,
+        nombre_producto: hasProductSnapshot && row.producto_nombre
+          ? String(row.producto_nombre)
+          : (productNames.get(Number(row.id_producto)) || `Producto #${row.id_producto}`),
+        id_detalle_origen: rootId
+      });
+    }
+
+    await setInventoryMovementContext(conn, {
+      type: 'DEVOLUCION',
+      referenceId: requestId,
+      userId: idUsuario,
+      cashRegisterId: idCaja,
+      reason: `Devolución de factura #${idVentaAnterior}`,
+      eventKey: `DEVOLUCION:${requestId}`
+    });
+    if (lockedDetail.id_talla) {
+      const [sizeUpdate] = await conn.query(
+        'UPDATE inventario SET cantidad = cantidad + ? WHERE id_producto = ? AND id_talla = ?',
+        [cantidad, lockedDetail.id_producto, lockedDetail.id_talla]
+      );
+      if (!sizeUpdate || sizeUpdate.affectedRows === 0) {
+        await conn.query(
+          'INSERT INTO inventario (id_producto, id_talla, cantidad) VALUES (?, ?, ?)',
+          [lockedDetail.id_producto, lockedDetail.id_talla, cantidad]
+        );
+      }
+    }
+    const [productUpdate] = await conn.query(
+      'UPDATE productos SET inventario = inventario + ? WHERE id_producto = ?',
+      [cantidad, lockedDetail.id_producto]
+    );
+    if (!productUpdate || productUpdate.affectedRows !== 1) {
+      throw errorVenta('No se pudo restaurar el inventario del producto devuelto.', 409);
+    }
+
+    let replacementStock = null;
+    if (itemsCambio.length) {
+      replacementStock = await lockAndValidateSaleStock(conn, itemsCambio);
+      for (const item of replacementStock.items) {
+        const product = replacementStock.products.get(item.id_producto);
+        const price = Number(product && product.precio_venta);
+        if (!(price > 0) || !Number.isFinite(price)) {
+          throw errorVenta(`El producto ${item.id_producto} no tiene un precio de venta válido.`);
+        }
+        correctedLines.push({
+          id_producto: item.id_producto,
+          id_talla: item.id_talla,
+          cantidad: item.cantidad,
+          precio_unitario: price,
+          descuento_unitario: 0,
+          nombre_producto: product.marca ? `${product.marca} - ${product.nombre}` : product.nombre,
+          id_detalle_origen: null
+        });
+      }
+    }
+
+    const subtotal = roundMoney(correctedLines.reduce((sum, line) => sum + line.precio_unitario * line.cantidad, 0));
+    const descuento = roundMoney(correctedLines.reduce((sum, line) => sum + line.descuento_unitario * line.cantidad, 0));
+    const baseNeta = Math.max(0, roundMoney(subtotal - descuento));
+    const montoIva = ivaPorcentaje > 0 ? roundMoney(baseNeta * ivaPorcentaje / 100) : 0;
+    const totalCorregido = roundMoney(baseNeta + montoIva);
+    const totalAnterior = roundMoney(sale.total_venta);
+    const diferencia = roundMoney(totalCorregido - totalAnterior);
+    const needsSettlement = Math.abs(diferencia) >= 0.01;
+    const methodIsUsd = /efectivo\s*\$|\busd\b|d[oó]lares?/i.test(formaAjuste);
+    if (needsSettlement && (
+      !formaAjuste || formaAjuste.length > 80 ||
+      !['usd', 'bs'].includes(monedaAjuste) ||
+      (methodIsUsd && monedaAjuste !== 'usd') ||
+      (!methodIsUsd && monedaAjuste !== 'bs')
+    )) {
+      throw errorVenta(diferencia > 0
+        ? 'Indica la forma y moneda para cobrar la diferencia al cliente.'
+        : 'Indica la forma y moneda en que se devolverá la diferencia al cliente.');
+    }
+
+    const [[legacyRefundRow]] = await conn.query(
+      `SELECT COALESCE(SUM(d.monto_reembolsado), 0) AS total
+       FROM devoluciones d
+       JOIN detalleventa dv ON dv.id_detalle = d.id_detalle
+       WHERE dv.id_venta = ?
+         AND NOT EXISTS (
+           SELECT 1 FROM ventas_correcciones vc WHERE vc.id_devolucion = d.id_devolucion
+         )`,
+      [idVentaRaiz]
+    );
+    const legacyRefundUsd = roundMoney(legacyRefundRow && legacyRefundRow.total || 0);
+    const [existingPayments] = await conn.query(
+      'SELECT forma_pago, monto_usd, monto_bs, tasa FROM venta_pagos WHERE id_venta = ? ORDER BY id_pago',
+      [idVentaAnterior]
+    );
+    const payments = existingPayments.length
+      ? existingPayments.map((payment) => ({
+          forma_pago: String(payment.forma_pago || sale.tipo_pago || 'Efectivo'),
+          monto_usd: Number(payment.monto_usd || 0),
+          monto_bs: Number(payment.monto_bs || 0),
+          tasa: Number(payment.tasa || tasa) || null
+        }))
+      : [{
+          forma_pago: String(sale.tipo_pago || 'Efectivo'),
+          monto_usd: roundMoney(totalAnterior + legacyRefundUsd),
+          monto_bs: roundMoney((totalAnterior + legacyRefundUsd) * tasa),
+          tasa
+        }];
+    const currentPaymentUsd = roundMoney(payments.reduce((sum, payment) => sum + payment.monto_usd, 0));
+    if (Math.abs(currentPaymentUsd - legacyRefundUsd - totalAnterior) > 0.02) {
+      throw errorVenta('Los pagos registrados no cuadran con la factura y sus devoluciones anteriores. No se aplicó ningún cambio; requiere conciliación.', 409);
+    }
+
+    const ajusteUsd = needsSettlement ? diferencia : 0;
+    const ajusteBs = needsSettlement
+      ? roundMoney(Math.abs(diferencia) * tasa) * (diferencia > 0 ? 1 : -1)
+      : 0;
+    const nextPayments = payments.map((payment) => ({ ...payment }));
+    if (needsSettlement) {
+      nextPayments.push({
+        forma_pago: formaAjuste,
+        monto_usd: ajusteUsd,
+        monto_bs: ajusteBs,
+        tasa
+      });
+    }
+    const nextPaymentUsd = roundMoney(nextPayments.reduce((sum, payment) => sum + payment.monto_usd, 0));
+    if (Math.abs(nextPaymentUsd - legacyRefundUsd - totalCorregido) > 0.02) {
+      throw errorVenta('No se pudo conciliar el saldo de la factura corregida. No se aplicó ningún cambio.', 409);
+    }
+
+    const paymentTypes = [...new Set(nextPayments.map((payment) => payment.forma_pago).filter(Boolean))].join(' + ') || 'Efectivo';
+    const [salesColumnsResult] = await conn.query(
+      `SELECT COLUMN_NAME FROM information_schema.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ventas'`
+    );
+    const salesColumns = new Set(salesColumnsResult.map((column) => column.COLUMN_NAME));
+    const saleValues = new Map([
+      ['total_venta', totalCorregido],
+      ['tipo_pago', `Corrección: ${paymentTypes}`.slice(0, 50)],
+      ['id_usuario', idUsuario],
+      ['id_cliente', sale.id_cliente || null],
+      ['monto_subtotal', subtotal],
+      ['monto_descuento', descuento],
+      ['monto_iva', montoIva],
+      ['iva_porcentaje', ivaPorcentaje],
+      ['id_caja', idCaja],
+      ['tasa_dolar', tasa]
+    ]);
+    const requiredSaleColumns = ['fecha_hora', 'total_venta', 'tipo_pago', 'id_usuario', 'id_cliente'];
+    if (requiredSaleColumns.some((column) => !salesColumns.has(column))) {
+      throw new Error('El esquema de ventas no tiene las columnas necesarias para emitir una factura corregida.');
+    }
+    const saleInsertColumns = ['fecha_hora', ...[...saleValues.keys()].filter((column) => salesColumns.has(column))];
+    const salePlaceholders = saleInsertColumns.map((column) => column === 'fecha_hora' ? 'NOW()' : '?');
+    const saleParameters = saleInsertColumns.slice(1).map((column) => saleValues.get(column));
+    const [newSale] = await conn.query(
+      `INSERT INTO ventas (${saleInsertColumns.join(', ')}) VALUES (${salePlaceholders.join(', ')})`,
+      saleParameters
+    );
+    const idVentaCorregida = Number(newSale.insertId);
+
+    const [detailColumnsResult] = await conn.query(
+      `SELECT COLUMN_NAME FROM information_schema.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'detalleventa'`
+    );
+    const detailColumns = new Set(detailColumnsResult.map((column) => column.COLUMN_NAME));
+    const insertDetailColumns = ['id_venta', 'id_producto', 'id_talla', 'cantidad', 'precio_unitario'];
+    for (const optional of ['id_promocion_aplicada', 'descuento_unitario', 'descuento_total', 'producto_nombre', 'id_detalle_origen']) {
+      if (detailColumns.has(optional)) insertDetailColumns.push(optional);
+    }
+    for (const line of correctedLines) {
+      const values = new Map([
+        ['id_venta', idVentaCorregida],
+        ['id_producto', line.id_producto],
+        ['id_talla', line.id_talla],
+        ['cantidad', line.cantidad],
+        ['precio_unitario', line.precio_unitario],
+        ['id_promocion_aplicada', null],
+        ['descuento_unitario', line.descuento_unitario],
+        ['descuento_total', roundMoney(line.descuento_unitario * line.cantidad)],
+        ['producto_nombre', line.nombre_producto],
+        ['id_detalle_origen', line.id_detalle_origen]
+      ]);
+      await conn.query(
+        `INSERT INTO detalleventa (${insertDetailColumns.join(', ')})
+         VALUES (${insertDetailColumns.map(() => '?').join(', ')})`,
+        insertDetailColumns.map((column) => values.get(column))
+      );
+    }
+
+    const amountRefunded = diferencia < -0.009 ? roundMoney(-diferencia) : 0;
+    const refundMethod = amountRefunded > 0 ? formaAjuste : null;
+    const [returnResult] = await conn.query(
+      `INSERT INTO devoluciones
+       (id_detalle, fecha_hora, cantidad, monto_reembolsado, tasa_dolar, forma_reembolso)
+       VALUES (?, NOW(), ?, ?, ?, ?)`,
+      [rootDetailId, cantidad, amountRefunded, tasa, refundMethod]
+    );
+
+    if (replacementStock) {
+      await setInventoryMovementContext(conn, {
+        type: 'VENTA_CORRECCION',
+        referenceId: idVentaCorregida,
+        userId: idUsuario,
+        cashRegisterId: idCaja,
+        reason: `Productos de cambio de factura #${idVentaAnterior}`,
+        eventKey: `CORRECCION:${requestId}`
+      });
+      await decrementSaleStock(conn, replacementStock);
+    }
+
+    for (const payment of nextPayments) {
+      await conn.query(
+        `INSERT INTO venta_pagos (id_venta, forma_pago, monto_usd, monto_bs, tasa)
+         VALUES (?, ?, ?, ?, ?)`,
+        [idVentaCorregida, payment.forma_pago, payment.monto_usd, payment.monto_bs, payment.tasa]
+      );
+    }
+
+    let customer = null;
+    if (sale.id_cliente) {
+      const [[customerRow]] = await conn.query(
+        'SELECT * FROM clientes WHERE id_cliente = ? LIMIT 1',
+        [sale.id_cliente]
+      );
+      customer = customerRow || null;
+    }
+    const invoice = {
+      id_venta: idVentaCorregida,
+      corrige_id_venta: idVentaAnterior,
+      id_venta_raiz: idVentaRaiz,
+      fecha: new Date().toLocaleString('es-VE'),
+      cliente_id: sale.id_cliente || null,
+      cliente_nombre: customer && customer.nombre || '',
+      cliente_cedula: customer && customer.cedula || '',
+      cliente_telefono: customer && customer.telefono || '',
+      cliente_direccion: customer && customer.direccion || '',
+      tipo_pago: `Corrección: ${paymentTypes}`.slice(0, 50),
+      pagos: nextPayments.map((payment) => ({
+        forma_pago: payment.forma_pago,
+        monto_usd: payment.monto_usd,
+        monto_bs: payment.monto_bs,
+        tasa: payment.tasa,
+        moneda: /efectivo\\s*\\$/i.test(payment.forma_pago) ? 'usd' : 'bs'
+      })),
+      tasa,
+      items: correctedLines.map((line) => ({
+        nombre: line.nombre_producto,
+        cantidad: line.cantidad,
+        precio_unitario: line.precio_unitario,
+        descuento: roundMoney(line.descuento_unitario * line.cantidad),
+        id_talla: line.id_talla
+      })),
+      subtotal_usd: subtotal,
+      subtotal_bs: roundMoney(subtotal * tasa),
+      descuentos_usd: descuento,
+      base_neta_usd: baseNeta,
+      base_neta_bs: roundMoney(baseNeta * tasa),
+      monto_iva_usd: montoIva,
+      monto_iva_bs: roundMoney(montoIva * tasa),
+      iva_porcentaje: ivaPorcentaje,
+      iva_activo: ivaPorcentaje > 0,
+      total_usd: totalCorregido,
+      total_bs: roundMoney(totalCorregido * tasa),
+      total: totalCorregido,
+      cambio_usd: 0,
+      cambio_bs: 0
+    };
+    const response = {
+      ok: true,
+      id_venta_anterior: idVentaAnterior,
+      id_venta_corregida: idVentaCorregida,
+      id_venta_raiz: idVentaRaiz,
+      tipo_operacion: tipoOperacion,
+      diferencia_usd: diferencia,
+      monto_reembolsado: amountRefunded,
+      monto_reembolsado_bs: roundMoney(amountRefunded * tasa),
+      monto_por_cobrar: diferencia > 0.009 ? diferencia : 0,
+      monto_por_cobrar_bs: diferencia > 0.009 ? roundMoney(diferencia * tasa) : 0,
+      forma_ajuste: formaAjuste || null,
+      factura: invoice
+    };
+    await conn.query(
+      `INSERT INTO ventas_correcciones
+       (id_venta_anterior, id_venta_corregida, id_venta_raiz, id_devolucion,
+        tipo_operacion, request_id, request_hash, response_json, id_usuario)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        idVentaAnterior,
+        idVentaCorregida,
+        idVentaRaiz,
+        returnResult.insertId,
+        tipoOperacion,
+        requestId,
+        requestHash,
+        JSON.stringify(response),
+        idUsuario
+      ]
+    );
+    await clearInventoryMovementContext(conn);
+    await conn.commit();
+    conn.release();
+    conn = null;
+
+    const changedProducts = [Number(lockedDetail.id_producto)];
+    if (replacementStock) changedProducts.push(...replacementStock.quantityByProduct.keys());
+    const stock_updates = await broadcastStockForProducts(changedProducts);
+    return res.json({ ...response, stock_updates });
+  } catch (error) {
+    if (conn) {
+      try { await conn.rollback(); } catch (rollbackError) {
+        console.error('No se pudo revertir la corrección de factura:', rollbackError.message || rollbackError);
+      }
+      try { await clearInventoryMovementContext(conn); } catch (contextError) {
+        console.error('No se pudo limpiar el contexto de auditoría de inventario:', contextError.message || contextError);
+      }
+      conn.release();
+    }
+    console.error('Error registrando devolución corregida:', error.message || error);
+    if (error && error.code === 'ER_DUP_ENTRY') {
+      try {
+        const [rows] = await pool.query(
+          'SELECT request_hash, response_json FROM ventas_correcciones WHERE request_id = ? LIMIT 1',
+          [requestId]
+        );
+        if (rows.length && rows[0].request_hash === requestHash && rows[0].response_json) {
+          return res.json(JSON.parse(rows[0].response_json));
+        }
+      } catch (duplicateError) {
+        console.error('No se pudo recuperar el resultado de la operación repetida:', duplicateError.message || duplicateError);
+      }
+    }
+    return res.status(error.statusCode || 500).json({
+      ok: false,
+      error: error.message || 'Error del servidor al registrar la devolución.'
+    });
+  }
+}
+
+// Registrar devolución o cambio como una factura corregida, sin alterar la factura anterior.
+app.post('/api/devoluciones', requiereRol('cualquiera'), async (req, res, next) => {
+  if (!setupEdition.features.correctedReturns) return next('route');
+  return requiereAuditoriaInventario(req, res, () => procesarDevolucionCorregida(req, res));
+});
+
+// La devolución original permanece activa en las ediciones anteriores a la 10.0.0.
 app.post('/api/devoluciones', requiereRol('cualquiera'), requiereAuditoriaInventario, async (req, res) => {
   const { id_detalle, cantidad } = req.body || {};
   const formaReembolso = String(req.body && req.body.forma_reembolso || '').trim();
@@ -2641,6 +3296,7 @@ app.get('/__debug/compras-noauth', async (req, res) => {
 // Endpoint para indicadores del dashboard (ventas del mes, serie por día, rotación básica)
 app.get('/api/dashboard/indicadores', requiereRol('administrador'), async (req, res) => {
   try {
+    await ensureVentasCorreccionesSchema(pool);
     const now = new Date();
     const year = Number(req.query.year) || now.getFullYear();
     const month = Number(req.query.month) || (now.getMonth() + 1);
@@ -2650,12 +3306,19 @@ app.get('/api/dashboard/indicadores', requiereRol('administrador'), async (req, 
     const endStr = `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2,'0')}-01 00:00:00`;
 
     // Ventas del mes (total en $)
-    const [tot] = await pool.query('SELECT IFNULL(SUM(total_venta),0) AS total_mes FROM ventas WHERE fecha_hora >= ? AND fecha_hora < ?', [startStr, endStr]);
+    const [tot] = await pool.query(
+      `SELECT IFNULL(SUM(v.total_venta),0) AS total_mes FROM ventas v
+       WHERE ${activeSalePredicate('v')} AND v.fecha_hora >= ? AND v.fecha_hora < ?`,
+      [startStr, endStr]
+    );
     const ventasMes = tot && tot[0] ? Number(tot[0].total_mes) : 0;
 
     // Serie diaria para gráfico
     const [porDia] = await pool.query(
-      `SELECT DATE(fecha_hora) AS dia, IFNULL(SUM(total_venta),0) AS ingreso_total FROM ventas WHERE fecha_hora >= ? AND fecha_hora < ? GROUP BY DATE(fecha_hora) ORDER BY DATE(fecha_hora) ASC`,
+      `SELECT DATE(v.fecha_hora) AS dia, IFNULL(SUM(v.total_venta),0) AS ingreso_total
+       FROM ventas v
+       WHERE ${activeSalePredicate('v')} AND v.fecha_hora >= ? AND v.fecha_hora < ?
+       GROUP BY DATE(v.fecha_hora) ORDER BY DATE(v.fecha_hora) ASC`,
       [startStr, endStr]
     );
 
@@ -2664,13 +3327,19 @@ app.get('/api/dashboard/indicadores', requiereRol('administrador'), async (req, 
     const prevEnd = new Date(year, month - 1, 1);
     const prevStartStr = `${prevStart.getFullYear()}-${String(prevStart.getMonth() + 1).padStart(2,'0')}-01 00:00:00`;
     const prevEndStr = `${prevEnd.getFullYear()}-${String(prevEnd.getMonth() + 1).padStart(2,'0')}-01 00:00:00`;
-    const [prevTot] = await pool.query('SELECT IFNULL(SUM(total_venta),0) AS total_prev FROM ventas WHERE fecha_hora >= ? AND fecha_hora < ?', [prevStartStr, prevEndStr]);
+    const [prevTot] = await pool.query(
+      `SELECT IFNULL(SUM(v.total_venta),0) AS total_prev FROM ventas v
+       WHERE ${activeSalePredicate('v')} AND v.fecha_hora >= ? AND v.fecha_hora < ?`,
+      [prevStartStr, prevEndStr]
+    );
     const totalPrev = prevTot && prevTot[0] ? Number(prevTot[0].total_prev) : 0;
     const ventasCambio = totalPrev > 0 ? ((ventasMes - totalPrev) / totalPrev) * 100 : (ventasMes > 0 ? 100 : 0);
 
     // Rotación de inventario básica: unidades vendidas / stock total
     const [unidades] = await pool.query(
-      `SELECT IFNULL(SUM(d.cantidad),0) AS unidades_vendidas FROM detalleventa d JOIN ventas v ON d.id_venta = v.id_venta WHERE v.fecha_hora >= ? AND v.fecha_hora < ?`,
+      `SELECT IFNULL(SUM(d.cantidad),0) AS unidades_vendidas
+       FROM detalleventa d JOIN ventas v ON d.id_venta = v.id_venta
+       WHERE ${activeSalePredicate('v')} AND v.fecha_hora >= ? AND v.fecha_hora < ?`,
       [startStr, endStr]
     );
     const unidadesVendidas = unidades && unidades[0] ? Number(unidades[0].unidades_vendidas) : 0;
@@ -4102,6 +4771,7 @@ app.post('/api/admin/fugas', requiereRol('administrador'), requiereAuditoriaInve
 // Endpoint administrativo: listar ventas por mes (con detalle y totales diarios)
 app.get('/api/admin/ventas', requiereRol('administrador'), async (req, res) => {
   try {
+    await ensureVentasCorreccionesSchema(pool);
     const year = Number(req.query.year) || new Date().getFullYear();
     const month = Number(req.query.month) || (new Date().getMonth() + 1); // 1-12
 
@@ -4116,7 +4786,7 @@ app.get('/api/admin/ventas', requiereRol('administrador'), async (req, res) => {
     const clienteCedula = req.query.cliente ? String(req.query.cliente).trim() : null;
 
     // 1) Obtener ventas en el rango (con opcional filtro por cédula)
-    let baseWhere = 'v.fecha_hora >= ? AND v.fecha_hora < ?';
+    let baseWhere = `${activeSalePredicate('v')} AND v.fecha_hora >= ? AND v.fecha_hora < ?`;
     const ventasParams = [startStr, endStr];
     if (clienteCedula) {
       baseWhere += ' AND c.cedula = ?';
@@ -4153,10 +4823,10 @@ app.get('/api/admin/ventas', requiereRol('administrador'), async (req, res) => {
     let totQuery = 'SELECT IFNULL(SUM(total_venta),0) AS total_mes, COUNT(*) AS ventas_count FROM ventas v';
     let totParams = [startStr, endStr];
     if (clienteCedula) {
-      totQuery += ' LEFT JOIN clientes c ON v.id_cliente = c.id_cliente WHERE v.fecha_hora >= ? AND v.fecha_hora < ? AND c.cedula = ?';
+      totQuery += ` LEFT JOIN clientes c ON v.id_cliente = c.id_cliente WHERE ${activeSalePredicate('v')} AND v.fecha_hora >= ? AND v.fecha_hora < ? AND c.cedula = ?`;
       totParams.push(clienteCedula);
     } else {
-      totQuery += ' WHERE v.fecha_hora >= ? AND v.fecha_hora < ?';
+      totQuery += ` WHERE ${activeSalePredicate('v')} AND v.fecha_hora >= ? AND v.fecha_hora < ?`;
     }
     const [tot] = await pool.query(totQuery, totParams);
     const total_mes = (Array.isArray(tot) && tot[0]) ? tot[0].total_mes : (tot.total_mes || 0);
@@ -4167,10 +4837,10 @@ app.get('/api/admin/ventas', requiereRol('administrador'), async (req, res) => {
        FROM ventas v`;
     const porDiaParams = [startStr, endStr];
     if (clienteCedula) {
-      porDiaQuery += ' LEFT JOIN clientes c ON v.id_cliente = c.id_cliente WHERE v.fecha_hora >= ? AND v.fecha_hora < ? AND c.cedula = ?';
+      porDiaQuery += ` LEFT JOIN clientes c ON v.id_cliente = c.id_cliente WHERE ${activeSalePredicate('v')} AND v.fecha_hora >= ? AND v.fecha_hora < ? AND c.cedula = ?`;
       porDiaParams.push(clienteCedula);
     } else {
-      porDiaQuery += ' WHERE v.fecha_hora >= ? AND v.fecha_hora < ?';
+      porDiaQuery += ` WHERE ${activeSalePredicate('v')} AND v.fecha_hora >= ? AND v.fecha_hora < ?`;
     }
     porDiaQuery += ' GROUP BY DATE(v.fecha_hora) ORDER BY DATE(v.fecha_hora) ASC';
     const [porDia] = await pool.query(porDiaQuery, porDiaParams);
@@ -4219,6 +4889,7 @@ app.delete('/api/admin/ventas/:id', requiereRol('administrador'), requiereAudito
   let conn;
   try {
     conn = await pool.getConnection();
+    await ensureVentasCorreccionesSchema(conn);
     await conn.beginTransaction();
 
     const [ventaRows] = await conn.query('SELECT * FROM ventas WHERE id_venta = ? FOR UPDATE', [id]);
@@ -4226,6 +4897,22 @@ app.delete('/api/admin/ventas/:id', requiereRol('administrador'), requiereAudito
       await conn.rollback();
       await conn.release();
       return res.status(404).json({ ok: false, message: 'Venta no encontrada' });
+    }
+    if (ventasCorreccionesSchemaAvailable) {
+      const [[correctionLink]] = await conn.query(
+        `SELECT 1 FROM ventas_correcciones
+         WHERE id_venta_anterior = ? OR id_venta_corregida = ? LIMIT 1`,
+        [id, id]
+      );
+      if (correctionLink) {
+        await conn.rollback();
+        await conn.release();
+        conn = null;
+        return res.status(409).json({
+          ok: false,
+          message: 'Esta factura pertenece a un historial de correcciones y no se puede eliminar individualmente.'
+        });
+      }
     }
 
     const [detalles] = await conn.query('SELECT * FROM detalleventa WHERE id_venta = ? FOR UPDATE', [id]);
@@ -4331,6 +5018,7 @@ app.delete('/api/admin/ventas/:id', requiereRol('administrador'), requiereAudito
 // Endpoint optimizado: listar clientes con resumen de compras (count, total)
 app.get('/api/admin/clientes/resumen', requiereRol('administrador'), async (req, res) => {
   try {
+    await ensureVentasCorreccionesSchema(pool);
     const page = Math.max(1, Number(req.query.page) || 1);
     const per_page = Math.max(1, Math.min(500, Number(req.query.per_page) || 100));
     const offset = (page - 1) * per_page;
@@ -4340,7 +5028,7 @@ app.get('/api/admin/clientes/resumen', requiereRol('administrador'), async (req,
       `SELECT c.id_cliente, c.nombre, c.cedula, c.telefono, c.email,
               COUNT(v.id_venta) AS compras_count, IFNULL(SUM(v.total_venta),0) AS total_gastado, MAX(v.fecha_hora) AS ultima_compra
        FROM clientes c
-       JOIN ventas v ON v.id_cliente = c.id_cliente
+       JOIN ventas v ON v.id_cliente = c.id_cliente AND ${activeSalePredicate('v')}
        GROUP BY c.id_cliente
        HAVING compras_count > 0
        ORDER BY total_gastado DESC
@@ -4350,7 +5038,8 @@ app.get('/api/admin/clientes/resumen', requiereRol('administrador'), async (req,
 
     // Opcional: contar total de clientes con compras (para paginación)
     const [cntRows] = await pool.query(
-      `SELECT COUNT(DISTINCT c.id_cliente) AS total_clients_with_purchases FROM clientes c JOIN ventas v ON v.id_cliente = c.id_cliente`
+      `SELECT COUNT(DISTINCT c.id_cliente) AS total_clients_with_purchases
+       FROM clientes c JOIN ventas v ON v.id_cliente = c.id_cliente AND ${activeSalePredicate('v')}`
     );
     const total_clients = (Array.isArray(cntRows) && cntRows[0]) ? Number(cntRows[0].total_clients_with_purchases) : 0;
 
@@ -4364,6 +5053,7 @@ app.get('/api/admin/clientes/resumen', requiereRol('administrador'), async (req,
 // Endpoint administrativo: listar todos los clientes
 app.get('/api/admin/clientes', requiereRol('administrador'), async (req, res) => {
   try {
+    await ensureVentasCorreccionesSchema(pool);
     const busqueda = req.query.busqueda ? String(req.query.busqueda).trim() : null;
     
     let query = `SELECT 
@@ -4375,7 +5065,7 @@ app.get('/api/admin/clientes', requiereRol('administrador'), async (req, res) =>
       COUNT(DISTINCT v.id_venta) AS total_ventas,
       COALESCE(SUM(v.total_venta), 0) AS total_compras
     FROM clientes c
-    LEFT JOIN ventas v ON c.id_cliente = v.id_cliente
+    LEFT JOIN ventas v ON c.id_cliente = v.id_cliente AND ${activeSalePredicate('v')}
     WHERE 1=1`;
     
     const params = [];
@@ -4433,6 +5123,7 @@ app.post('/api/admin/clientes', requiereRol('administrador'), async (req, res) =
 // Endpoint administrativo: obtener ventas (historial) completas de un cliente por cédula
 app.get('/api/admin/clientes/ventas', requiereRol('administrador'), async (req, res) => {
   try {
+    await ensureVentasCorreccionesSchema(pool);
     const cedula = req.query.cedula ? String(req.query.cedula).trim() : null;
     if (!cedula) return res.json({ ok: false, ventas: [], total: 0, count: 0, message: 'Cédula requerida' });
 
@@ -4441,7 +5132,7 @@ app.get('/api/admin/clientes/ventas', requiereRol('administrador'), async (req, 
        FROM ventas v
        LEFT JOIN usuarios u ON v.id_usuario = u.id_usuario
        LEFT JOIN clientes c ON v.id_cliente = c.id_cliente
-       WHERE c.cedula = ?
+       WHERE c.cedula = ? AND ${activeSalePredicate('v')}
        ORDER BY v.fecha_hora DESC`,
       [cedula]
     );
@@ -4625,6 +5316,8 @@ app.post('/api/ventas', requiereRol('caja'), requiereAuditoriaInventario, async 
     if (req.session && req.session.user) req.session.user.id = userId;
     const result = await procesarVenta(items, clienteData, tipo_pago || 'Efectivo', userId, {
       id_caja,
+      pagos: Array.isArray(req.body.pagos) ? req.body.pagos : [],
+      tasa: Number(req.body.tasa || 0) || null,
       idempotencyKey: requestId,
       idempotencyHash: requestHash
     });
@@ -4638,7 +5331,7 @@ app.post('/api/ventas', requiereRol('caja'), requiereAuditoriaInventario, async 
 // Registro de venta: endpoint directo para integraciones o llamadas administrativas
 // Rol: cualquiera (Admin o Caja)
 app.post('/api/ventas/registrar', requiereRol('cualquiera'), requiereAuditoriaInventario, async (req, res) => {
-  const { id_cliente, id_usuario, total, detalles, tipo_pago } = req.body || {};
+  const { id_cliente, id_usuario, total, detalles, tipo_pago, pagos, tasa } = req.body || {};
   const requestId = String(req.get('Idempotency-Key') || '').trim();
 
   if (!Number.isSafeInteger(Number(id_usuario)) || Number(id_usuario) <= 0 ||
@@ -4653,6 +5346,8 @@ app.post('/api/ventas/registrar', requiereRol('cualquiera'), requiereAuditoriaIn
   let conn;
   try {
     await ensureCajaVentaSolicitudesTable(pool);
+    await ensureVentaPagosTable(pool);
+    const pagosNormalizados = normalizeAndValidateSalePayments(pagos, Number(total), Number(tasa) || 0);
     conn = await pool.getConnection();
     await conn.beginTransaction();
     const requestHash = crypto.createHash('sha256').update(stableSerialize(req.body || {})).digest('hex');
@@ -4721,6 +5416,20 @@ app.post('/api/ventas/registrar', requiereRol('cualquiera'), requiereAuditoriaIn
       eventKey: requestId
     });
     await decrementSaleStock(conn, stock);
+    if (pagosNormalizados.length) {
+      for (const pago of pagosNormalizados) {
+        await conn.query(
+          'INSERT INTO venta_pagos (id_venta, forma_pago, monto_usd, monto_bs, tasa) VALUES (?, ?, ?, ?, ?)',
+          [id_venta, pago.forma_pago, pago.monto_usd, pago.monto_bs, pago.tasa]
+        );
+      }
+    } else {
+      const tasaPago = Number(tasa) > 0 ? Number(tasa) : null;
+      await conn.query(
+        'INSERT INTO venta_pagos (id_venta, forma_pago, monto_usd, monto_bs, tasa) VALUES (?, ?, ?, ?, ?)',
+        [id_venta, tipo_pago || 'Efectivo', Number(total), tasaPago ? Number(total) * tasaPago : 0, tasaPago]
+      );
+    }
     const responseBody = { ok: true, message: 'Venta registrada exitosamente', id_venta };
     const [requestUpdate] = await conn.query(
       `UPDATE caja_venta_solicitudes
@@ -5114,6 +5823,12 @@ function stopServer() {
 // Estas rutas usan las vistas definidas en la base de datos: vista_ventas_temporada y vista_rotacion_inventario
 app.get('/api/reportes/ventas-temporada', requiereRol('administrador'), async (req, res) => {
   try {
+    await ensureVentasCorreccionesSchema(pool);
+    let hasCorrections = false;
+    if (ventasCorreccionesSchemaAvailable) {
+      const [[correctionStats]] = await pool.query('SELECT COUNT(*) AS total FROM ventas_correcciones');
+      hasCorrections = Number(correctionStats && correctionStats.total) > 0;
+    }
     // periodo puede ser: actual, anterior, trimestre, anual, todos
     const periodo = req.query.periodo || 'actual';
     const now = new Date();
@@ -5164,7 +5879,7 @@ app.get('/api/reportes/ventas-temporada', requiereRol('administrador'), async (r
              SELECT SUM(dv.cantidad) FROM detalleventa dv WHERE dv.id_venta = v.id_venta
            )), 0) AS unidades_vendidas
          FROM ventas v
-         WHERE v.fecha_hora >= ? AND v.fecha_hora < ?
+         WHERE ${activeSalePredicate('v')} AND v.fecha_hora >= ? AND v.fecha_hora < ?
          GROUP BY DATE_FORMAT(v.fecha_hora, '%Y-%m-%d')
          ORDER BY periodo ASC`,
         [startStr, endStr]
@@ -5179,6 +5894,7 @@ app.get('/api/reportes/ventas-temporada', requiereRol('administrador'), async (r
 
     // Intentar usar la vista si existe, sino calcular manualmente
     try {
+      if (hasCorrections) throw new Error('La vista agregada no incluye el historial de correcciones.');
       // Algunas vistas no exponen la columna fecha_hora; la vista_ventas_temporada
       // sí ofrece campos como anio, mes y periodo (ej. '2025-11').
       // Filtramos por el campo `periodo` para evitar errores de columna desconocida.
@@ -5205,7 +5921,7 @@ app.get('/api/reportes/ventas-temporada', requiereRol('administrador'), async (r
         return res.json({ ok: true, periodo, rows });
       }
     } catch (viewError) {
-      console.log('Vista no disponible, calculando manualmente:', viewError.message);
+      if (!hasCorrections) console.log('Vista no disponible, calculando manualmente:', viewError.message);
     }
 
     // Fallback: calcular manualmente desde ventas
@@ -5218,7 +5934,7 @@ app.get('/api/reportes/ventas-temporada', requiereRol('administrador'), async (r
         SUM(v.total_venta) AS ingreso_total,
         SUM((SELECT SUM(dv.cantidad) FROM detalleventa dv WHERE dv.id_venta = v.id_venta)) AS unidades_vendidas
       FROM ventas v
-      WHERE v.fecha_hora >= ? AND v.fecha_hora < ?
+      WHERE ${activeSalePredicate('v')} AND v.fecha_hora >= ? AND v.fecha_hora < ?
       GROUP BY anio, mes, trimestre, periodo
       ORDER BY anio DESC, mes DESC`,
       [startStr, endStr]
@@ -5255,6 +5971,7 @@ app.get('/api/reportes/ventas-temporada', requiereRol('administrador'), async (r
 // Endpoint para ingresos por ventas
 app.get('/api/contabilidad/ingresos', requiereRol('administrador'), async (req, res) => {
   try {
+    await ensureVentasCorreccionesSchema(pool);
     const periodo = req.query.periodo || 'mes';
     const now = new Date();
     let start, end;
@@ -5282,10 +5999,10 @@ app.get('/api/contabilidad/ingresos', requiereRol('administrador'), async (req, 
     const endStr = end.toISOString().slice(0, 19).replace('T', ' ');
     
     const [ingresos] = await pool.query(
-      `SELECT fecha_hora, total_venta, tipo_pago 
-       FROM ventas 
-       WHERE fecha_hora >= ? AND fecha_hora < ? 
-       ORDER BY fecha_hora DESC`,
+      `SELECT v.fecha_hora, v.total_venta, v.tipo_pago
+       FROM ventas v
+       WHERE ${activeSalePredicate('v')} AND v.fecha_hora >= ? AND v.fecha_hora < ?
+       ORDER BY v.fecha_hora DESC`,
       [startStr, endStr]
     );
     
@@ -5524,6 +6241,7 @@ async function buildFifoUnitCostFn(pool) {
 // Endpoint para reporte de utilidad por productos
 app.get('/api/reportes/utilidad-productos', requiereRol('administrador'), async (req, res) => {
   try {
+    await ensureVentasCorreccionesSchema(pool);
     const unitCostFifo = await buildFifoUnitCostFn(pool);
     const [rows] = await pool.query(
       `SELECT 
@@ -5535,11 +6253,13 @@ app.get('/api/reportes/utilidad-productos', requiereRol('administrador'), async 
         COALESCE(ventas.total_ventas, 0) AS total_ventas
       FROM productos p
       LEFT JOIN (
-        SELECT id_producto,
-               SUM(cantidad) AS unidades_vendidas,
-               SUM(cantidad * precio_unitario) AS total_ventas
-        FROM detalleventa
-        GROUP BY id_producto
+        SELECT d.id_producto,
+               SUM(d.cantidad) AS unidades_vendidas,
+               SUM(d.cantidad * d.precio_unitario) AS total_ventas
+        FROM detalleventa d
+        JOIN ventas v ON v.id_venta = d.id_venta
+        WHERE ${activeSalePredicate('v')}
+        GROUP BY d.id_producto
       ) ventas ON ventas.id_producto = p.id_producto
       WHERE COALESCE(ventas.unidades_vendidas, 0) > 0
         AND NOT (p.nombre = 'Producto eliminado' AND p.marca = '-')
@@ -5575,9 +6295,16 @@ app.get('/api/reportes/utilidad-productos', requiereRol('administrador'), async 
 
 app.get('/api/reportes/rotacion-inventario', requiereRol('administrador'), async (req, res) => {
   try {
+    await ensureVentasCorreccionesSchema(pool);
+    let hasCorrections = false;
+    if (ventasCorreccionesSchemaAvailable) {
+      const [[correctionStats]] = await pool.query('SELECT COUNT(*) AS total FROM ventas_correcciones');
+      hasCorrections = Number(correctionStats && correctionStats.total) > 0;
+    }
     const top = Math.max(1, Math.min(500, Number(req.query.top) || 100));
     // Intentar usar la vista si existe, sino calcular manualmente
     try {
+    if (hasCorrections) throw new Error('La vista agregada no incluye el historial de correcciones.');
     const [rows] = await pool.query(`SELECT id_producto, nombre, marca, categoria, stock_actual, unidades_vendidas_ultimo_mes, indice_rotacion FROM vista_rotacion_inventario ORDER BY indice_rotacion DESC LIMIT ?`, [top]);
     return res.json({ ok: true, rows });
     } catch (viewError) {
@@ -5602,7 +6329,7 @@ app.get('/api/reportes/rotacion-inventario', requiereRol('administrador'), async
         FROM productos p
         LEFT JOIN categorias c ON p.id_categoria = c.id_categoria
         LEFT JOIN detalleventa dv ON p.id_producto = dv.id_producto
-        LEFT JOIN ventas v ON dv.id_venta = v.id_venta
+        LEFT JOIN ventas v ON dv.id_venta = v.id_venta AND ${activeSalePredicate('v')}
         WHERE v.fecha_hora >= ? AND v.fecha_hora < ?
         GROUP BY p.id_producto, p.nombre, p.marca, c.nombre, p.inventario
         ORDER BY indice_rotacion DESC
@@ -5745,13 +6472,14 @@ app.get('/api/reportes/compras-periodo', requiereRol('administrador'), async (re
 // Endpoint: Top Clientes (por gasto total)
 app.get('/api/reportes/top-clientes', requiereRol('administrador'), async (req, res) => {
   try {
+    await ensureVentasCorreccionesSchema(pool);
     const top = Number(req.query.top) || 10;
     const [rows] = await pool.query(
       `SELECT c.id_cliente, c.nombre, c.cedula, c.telefono, c.email,
               COUNT(v.id_venta) AS ventas_count, COALESCE(SUM(v.total_venta),0) AS total_gastado,
               MAX(v.fecha_hora) AS ultima_compra
        FROM clientes c
-       LEFT JOIN ventas v ON c.id_cliente = v.id_cliente
+       LEFT JOIN ventas v ON c.id_cliente = v.id_cliente AND ${activeSalePredicate('v')}
        GROUP BY c.id_cliente, c.nombre, c.cedula, c.telefono, c.email
        ORDER BY total_gastado DESC
        LIMIT ?`,
@@ -6061,6 +6789,7 @@ app.post('/api/conciliaciones', requiereRol('administrador'), async (req, res) =
 // Reporte de ventas con totales por tipo de pago
 app.get('/api/reportes/ventas-detalle', requiereRol('administrador'), async (req, res) => {
   try {
+    await ensureVentasCorreccionesSchema(pool);
     const now = new Date();
     const year = Number(req.query.year) || now.getFullYear();
     const month = Number(req.query.month) || (now.getMonth() + 1);
@@ -6080,7 +6809,7 @@ app.get('/api/reportes/ventas-detalle', requiereRol('administrador'), async (req
       FROM ventas v
       LEFT JOIN clientes c ON v.id_cliente = c.id_cliente
       LEFT JOIN usuarios u ON v.id_usuario = u.id_usuario
-      WHERE v.fecha_hora >= ? AND v.fecha_hora < ?
+      WHERE ${activeSalePredicate('v')} AND v.fecha_hora >= ? AND v.fecha_hora < ?
       ORDER BY v.fecha_hora DESC`,
       [startStr, endStr]
     );
@@ -6118,6 +6847,7 @@ app.get('/api/reportes/ventas-productos-dia', requiereRol('administrador'), asyn
     return res.status(400).json({ ok: false, error: 'La fecha del reporte no es válida.' });
   }
   try {
+    await ensureVentasCorreccionesSchema(pool);
     const [year, month, day] = fecha.split('-').map(Number);
     const fechaFin = new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
     const [[clock]] = await pool.query(
@@ -6145,7 +6875,7 @@ app.get('/api/reportes/ventas-productos-dia', requiereRol('administrador'), asyn
        FROM ventas v
        JOIN detalleventa d ON d.id_venta = v.id_venta
        LEFT JOIN productos p ON p.id_producto = d.id_producto
-       WHERE v.fecha_hora >= ? AND v.fecha_hora < ?
+       WHERE ${activeSalePredicate('v')} AND v.fecha_hora >= ? AND v.fecha_hora < ?
        GROUP BY d.id_producto, ${barcodeExpr}, p.nombre, p.marca${unitGroup}
        ORDER BY nombre, marca, d.id_producto`,
       [inicioDb, finDb]
@@ -6168,6 +6898,7 @@ app.get('/api/reportes/ventas-productos-dia', requiereRol('administrador'), asyn
 // Reporte de margen de ganancia por categoría
 app.get('/api/reportes/margen-categoria', requiereRol('administrador'), async (req, res) => {
   try {
+    await ensureVentasCorreccionesSchema(pool);
     const unitCostFifo = await buildFifoUnitCostFn(pool);
     const [rows] = await pool.query(
       `SELECT
@@ -6180,11 +6911,13 @@ app.get('/api/reportes/margen-categoria', requiereRol('administrador'), async (r
       FROM categorias c
       LEFT JOIN productos p ON p.id_categoria = c.id_categoria
       LEFT JOIN (
-        SELECT id_producto,
-               SUM(cantidad) AS unidades_vendidas,
-               SUM(cantidad * precio_unitario) AS total_ventas
-        FROM detalleventa
-        GROUP BY id_producto
+        SELECT d.id_producto,
+               SUM(d.cantidad) AS unidades_vendidas,
+               SUM(d.cantidad * d.precio_unitario) AS total_ventas
+        FROM detalleventa d
+        JOIN ventas v ON v.id_venta = d.id_venta
+        WHERE ${activeSalePredicate('v')}
+        GROUP BY d.id_producto
       ) ventas ON ventas.id_producto = p.id_producto
       ORDER BY c.nombre, p.id_producto`
     );
@@ -6263,6 +6996,7 @@ app.get('/api/reportes/margen-categoria', requiereRol('administrador'), async (r
 // Reporte top 10 utilidad por producto
 app.get('/api/reportes/utilidad-top10', requiereRol('administrador'), async (req, res) => {
   try {
+    await ensureVentasCorreccionesSchema(pool);
     const unitCostFifo = await buildFifoUnitCostFn(pool);
     const [rows] = await pool.query(
       `SELECT 
@@ -6274,11 +7008,13 @@ app.get('/api/reportes/utilidad-top10', requiereRol('administrador'), async (req
         COALESCE(ventas.total_ventas, 0) AS total_ventas
       FROM productos p
       LEFT JOIN (
-        SELECT id_producto,
-               SUM(cantidad) AS unidades_vendidas,
-               SUM(cantidad * precio_unitario) AS total_ventas
-        FROM detalleventa
-        GROUP BY id_producto
+        SELECT d.id_producto,
+               SUM(d.cantidad) AS unidades_vendidas,
+               SUM(d.cantidad * d.precio_unitario) AS total_ventas
+        FROM detalleventa d
+        JOIN ventas v ON v.id_venta = d.id_venta
+        WHERE ${activeSalePredicate('v')}
+        GROUP BY d.id_producto
       ) ventas ON ventas.id_producto = p.id_producto
       WHERE COALESCE(ventas.unidades_vendidas, 0) > 0
         AND NOT (p.nombre = 'Producto eliminado' AND p.marca = '-')`
@@ -6317,13 +7053,14 @@ app.get('/api/reportes/utilidad-top10', requiereRol('administrador'), async (req
 // Reporte de Ventas (Totales mensuales)
 app.get('/api/reportes/ventas/mensual', requiereRol('administrador'), async (req, res) => {
   try {
+    await ensureVentasCorreccionesSchema(pool);
     const [rows] = await pool.query(`
       SELECT 
-        DATE_FORMAT(fecha_hora, '%Y-%m') AS mes,
-        SUM(total_venta) AS total_ventas,
-        COUNT(id_venta) AS num_ventas
-      FROM ventas
-      WHERE fecha_hora >= DATE_SUB(NOW(), INTERVAL 12 MONTH)
+        DATE_FORMAT(v.fecha_hora, '%Y-%m') AS mes,
+        SUM(v.total_venta) AS total_ventas,
+        COUNT(v.id_venta) AS num_ventas
+      FROM ventas v
+      WHERE ${activeSalePredicate('v')} AND v.fecha_hora >= DATE_SUB(NOW(), INTERVAL 12 MONTH)
       GROUP BY mes
       ORDER BY mes ASC
     `);
@@ -6357,6 +7094,7 @@ app.get('/api/reportes/compras/mensual', requiereRol('administrador'), async (re
 // Reporte de Clientes (Top 10 por gasto)
 app.get('/api/reportes/clientes/top', requiereRol('administrador'), async (req, res) => {
   try {
+    await ensureVentasCorreccionesSchema(pool);
     const [rows] = await pool.query(`
       SELECT 
         c.id_cliente,
@@ -6365,7 +7103,7 @@ app.get('/api/reportes/clientes/top', requiereRol('administrador'), async (req, 
         COALESCE(SUM(v.total_venta),0) AS gasto_total,
         COUNT(v.id_venta) AS total_compras
       FROM clientes c
-      JOIN ventas v ON c.id_cliente = v.id_cliente
+      JOIN ventas v ON c.id_cliente = v.id_cliente AND ${activeSalePredicate('v')}
       GROUP BY c.id_cliente, c.nombre, c.cedula
       ORDER BY gasto_total DESC
       LIMIT 10
@@ -6380,6 +7118,7 @@ app.get('/api/reportes/clientes/top', requiereRol('administrador'), async (req, 
 // Reporte de Temporada/Tendencias (Ventas agrupadas por Categoría en el último año)
 app.get('/api/reportes/tendencias/categorias', requiereRol('administrador'), async (req, res) => {
   try {
+    await ensureVentasCorreccionesSchema(pool);
     const [rows] = await pool.query(`
       SELECT 
         cat.nombre AS categoria,
@@ -6389,7 +7128,7 @@ app.get('/api/reportes/tendencias/categorias', requiereRol('administrador'), asy
       JOIN productos p ON dv.id_producto = p.id_producto
       JOIN categorias cat ON p.id_categoria = cat.id_categoria
       JOIN ventas v ON dv.id_venta = v.id_venta
-      WHERE v.fecha_hora >= DATE_SUB(NOW(), INTERVAL 12 MONTH)
+      WHERE ${activeSalePredicate('v')} AND v.fecha_hora >= DATE_SUB(NOW(), INTERVAL 12 MONTH)
       GROUP BY cat.nombre
       ORDER BY ingresos_categoria DESC
     `);
@@ -6403,6 +7142,7 @@ app.get('/api/reportes/tendencias/categorias', requiereRol('administrador'), asy
 // Reporte Adicional: Rotación de Inventario Lenta (Productos sin venta en 90 días)
 app.get('/api/reportes/inventario/lento', requiereRol('administrador'), async (req, res) => {
   try {
+    await ensureVentasCorreccionesSchema(pool);
     const [rows] = await pool.query(`
       SELECT 
         p.id_producto,
@@ -6411,7 +7151,7 @@ app.get('/api/reportes/inventario/lento', requiereRol('administrador'), async (r
         MAX(v.fecha_hora) AS ultima_venta
       FROM productos p
       LEFT JOIN detalleventa dv ON p.id_producto = dv.id_producto
-      LEFT JOIN ventas v ON dv.id_venta = v.id_venta
+      LEFT JOIN ventas v ON dv.id_venta = v.id_venta AND ${activeSalePredicate('v')}
       GROUP BY p.id_producto
       HAVING ultima_venta IS NULL OR ultima_venta <= DATE_SUB(NOW(), INTERVAL 90 DAY)
       ORDER BY ultima_venta ASC
@@ -6444,7 +7184,7 @@ function caracasDateToDatabaseTime(value, databaseOffsetMinutes) {
 app.get('/api/reportes/tipos-pago', requiereRol('administrador'), async (req, res) => {
   try {
     await ensureVentaPagosTable(pool);
-    await ensureDevolucionesSchema(pool);
+    await ensureVentasCorreccionesSchema(pool);
     const start = req.query.start || null;
     const end = req.query.end || null;
     if ((start && !end) || (!start && end) ||
@@ -6452,7 +7192,7 @@ app.get('/api/reportes/tipos-pago', requiereRol('administrador'), async (req, re
       return res.status(400).json({ ok: false, error: 'El rango de fechas no es válido.' });
     }
 
-    let whereVentas = 'v.fecha_hora >= DATE_FORMAT(CURDATE(), \'%Y-%m-01\')';
+    let whereVentas = `${activeSalePredicate('v')} AND v.fecha_hora >= DATE_FORMAT(CURDATE(), '%Y-%m-01')`;
     let whereDevoluciones = 'd.fecha_hora >= DATE_FORMAT(CURDATE(), \'%Y-%m-01\')';
     let paramsVentas = [];
     let paramsDevoluciones = [];
@@ -6464,14 +7204,24 @@ app.get('/api/reportes/tipos-pago', requiereRol('administrador'), async (req, re
       if (!Number.isFinite(databaseOffsetMinutes)) throw new Error('No se pudo determinar la zona horaria de la base de datos.');
       const startDb = caracasDateToDatabaseTime(start, databaseOffsetMinutes);
       const endDb = caracasDateToDatabaseTime(end, databaseOffsetMinutes);
-      whereVentas = 'v.fecha_hora >= ? AND v.fecha_hora < ?';
+      whereVentas = `${activeSalePredicate('v')} AND v.fecha_hora >= ? AND v.fecha_hora < ?`;
       whereDevoluciones = 'd.fecha_hora >= ? AND d.fecha_hora < ?';
       paramsVentas = [startDb, endDb];
       paramsDevoluciones = [startDb, endDb];
     }
 
     const tasaGuardada = await columnExists(pool, 'ventas', 'tasa_dolar');
-    const fallbackVentaUsd = '(v.total_venta + COALESCE(reembolsos.total_usd, 0))';
+    const excludeCorrectedRefund = ventasCorreccionesSchemaAvailable
+      ? `AND NOT EXISTS (
+          SELECT 1 FROM ventas_correcciones vc WHERE vc.id_devolucion = dev.id_devolucion
+        )`
+      : '';
+    const legacyRefundForSale = `(SELECT COALESCE(SUM(dev.monto_reembolsado), 0)
+      FROM devoluciones dev
+      JOIN detalleventa ddev ON ddev.id_detalle = dev.id_detalle
+      WHERE ddev.id_venta = v.id_venta
+        ${excludeCorrectedRefund})`;
+    const fallbackVentaUsd = `(v.total_venta + ${legacyRefundForSale})`;
     const fallbackVentaBs = tasaGuardada
       ? `${fallbackVentaUsd} * COALESCE(v.tasa_dolar, 0)`
       : '0';
@@ -6487,12 +7237,6 @@ app.get('/api/reportes/tipos-pago', requiereRol('administrador'), async (req, re
          COALESCE(SUM(COALESCE(vp.monto_bs, ${fallbackVentaBs})), 0) AS total_bs
        FROM ventas v
        LEFT JOIN venta_pagos vp ON vp.id_venta = v.id_venta
-       LEFT JOIN (
-         SELECT dv.id_venta, SUM(d.monto_reembolsado) AS total_usd
-         FROM devoluciones d
-         JOIN detalleventa dv ON dv.id_detalle = d.id_detalle
-         GROUP BY dv.id_venta
-       ) reembolsos ON reembolsos.id_venta = v.id_venta
        WHERE ${whereVentas}
        GROUP BY forma_pago`,
       paramsVentas
@@ -6508,6 +7252,9 @@ app.get('/api/reportes/tipos-pago', requiereRol('administrador'), async (req, re
        JOIN detalleventa dv ON dv.id_detalle = d.id_detalle
        JOIN ventas v ON v.id_venta = dv.id_venta
        WHERE ${whereDevoluciones}
+         ${ventasCorreccionesSchemaAvailable
+           ? 'AND NOT EXISTS (SELECT 1 FROM ventas_correcciones vc WHERE vc.id_devolucion = d.id_devolucion)'
+           : ''}
        GROUP BY forma_pago`,
       paramsDevoluciones
     );
@@ -6539,12 +7286,6 @@ app.get('/api/reportes/tipos-pago', requiereRol('administrador'), async (req, re
               v.fecha_hora, v.total_venta
        FROM ventas v
        LEFT JOIN venta_pagos vp ON vp.id_venta = v.id_venta
-       LEFT JOIN (
-         SELECT dv.id_venta, SUM(d.monto_reembolsado) AS total_usd
-         FROM devoluciones d
-         JOIN detalleventa dv ON dv.id_detalle = d.id_detalle
-         GROUP BY dv.id_venta
-       ) reembolsos ON reembolsos.id_venta = v.id_venta
        WHERE ${whereVentas}
        ORDER BY v.fecha_hora DESC
        LIMIT 5000`,
@@ -6560,6 +7301,9 @@ app.get('/api/reportes/tipos-pago', requiereRol('administrador'), async (req, re
        JOIN detalleventa dv ON dv.id_detalle = d.id_detalle
        JOIN ventas v ON v.id_venta = dv.id_venta
        WHERE ${whereDevoluciones}
+         ${ventasCorreccionesSchemaAvailable
+           ? 'AND NOT EXISTS (SELECT 1 FROM ventas_correcciones vc WHERE vc.id_devolucion = d.id_devolucion)'
+           : ''}
        ORDER BY d.fecha_hora DESC
        LIMIT 5000`,
       paramsDevoluciones
@@ -6585,6 +7329,7 @@ app.get('/api/reportes/tipos-pago', requiereRol('administrador'), async (req, re
 // Reporte de Ganancias: ingresos por ventas menos costo de productos vendidos.
 app.get('/api/reportes/ganancias', requiereRol('administrador'), async (req, res) => {
   try {
+    await ensureVentasCorreccionesSchema(pool);
     // Obtener parámetros de fecha (opcional)
     const startDate = req.query.start || null;
     const endDate = req.query.end || null;
@@ -6606,10 +7351,10 @@ app.get('/api/reportes/ganancias', requiereRol('administrador'), async (req, res
     // Calcular ingresos totales (ventas)
     const [ingresosRows] = await pool.query(
       `SELECT 
-        COALESCE(SUM(total_venta), 0) AS total_ingresos,
+        COALESCE(SUM(v.total_venta), 0) AS total_ingresos,
         COUNT(*) AS total_ventas
-      FROM ventas
-      WHERE DATE(fecha_hora) >= ? AND DATE(fecha_hora) < ?`,
+      FROM ventas v
+      WHERE ${activeSalePredicate('v')} AND DATE(v.fecha_hora) >= ? AND DATE(v.fecha_hora) < ?`,
       [fechaInicio, fechaFin]
     );
     const totalIngresos = Number(ingresosRows[0]?.total_ingresos || 0);
@@ -6632,7 +7377,7 @@ app.get('/api/reportes/ganancias', requiereRol('administrador'), async (req, res
       `SELECT DATE(v.fecha_hora) AS fecha, dv.id_producto, SUM(dv.cantidad) AS unidades
        FROM ventas v
        JOIN detalleventa dv ON dv.id_venta = v.id_venta
-       WHERE DATE(v.fecha_hora) >= ? AND DATE(v.fecha_hora) < ?
+       WHERE ${activeSalePredicate('v')} AND DATE(v.fecha_hora) >= ? AND DATE(v.fecha_hora) < ?
        GROUP BY DATE(v.fecha_hora), dv.id_producto`,
       [fechaInicio, fechaFin]
     );
@@ -6669,13 +7414,13 @@ app.get('/api/reportes/ganancias', requiereRol('administrador'), async (req, res
     // Obtener desglose por día
     const [ingresosPorDia] = await pool.query(
       `SELECT 
-        DATE(fecha_hora) AS fecha,
-        COALESCE(SUM(total_venta), 0) AS ingresos_dia,
+        DATE(v.fecha_hora) AS fecha,
+        COALESCE(SUM(v.total_venta), 0) AS ingresos_dia,
         COUNT(*) AS ventas_dia
-      FROM ventas
-      WHERE DATE(fecha_hora) >= ? AND DATE(fecha_hora) < ?
-      GROUP BY DATE(fecha_hora)
-      ORDER BY DATE(fecha_hora) ASC`,
+      FROM ventas v
+      WHERE ${activeSalePredicate('v')} AND DATE(v.fecha_hora) >= ? AND DATE(v.fecha_hora) < ?
+      GROUP BY DATE(v.fecha_hora)
+      ORDER BY DATE(v.fecha_hora) ASC`,
       [fechaInicio, fechaFin]
     );
     

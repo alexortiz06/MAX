@@ -272,6 +272,10 @@
     lines.push(ESC + 'a' + '\x00'); // left
     lines.push(ESC + '!' + '\x08');
     lines.push(stripAccents('Factura Nro: ' + id) + '\n');
+    if (venta.corrige_id_venta) {
+      lines.push(stripAccents('Corrige factura: ' + venta.corrige_id_venta) + '\n');
+      lines.push(stripAccents('FACTURA CORREGIDA') + '\n');
+    }
     lines.push(ESC + '!' + '\x00');
     if (venta.es_copia) {
       lines.push(ESC + 'a' + '\x01');
@@ -456,6 +460,7 @@
   ${emp.telefono ? `<div class="c">Tel: ${escapeHtml(emp.telefono)}</div>` : ''}
   <div class="hr"></div>
   <div class="b">Factura Nro: ${escapeHtml(String(id))}</div>
+  ${venta.corrige_id_venta ? `<div class="c b">FACTURA CORREGIDA · Corrige #${escapeHtml(String(venta.corrige_id_venta))}</div>` : ''}
   ${venta.es_copia ? '<div class="c b">*** COPIA ***</div>' : ''}
   <div>Fecha: ${escapeHtml(fecha)}</div>
   <div>Cliente: ${escapeHtml(cliente)}</div>

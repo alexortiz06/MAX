@@ -417,6 +417,28 @@
     </div>
   </div>
 
+  <div id="devSettlementModal" class="pos-modal" data-setup-feature="correctedReturns" style="display:none;">
+    <div class="pos-modal-card dev-settlement-card">
+      <button type="button" class="pos-modal-close" id="devSettlementClose">&times;</button>
+      <h3 id="devSettlementTitle" style="margin-top:0;">Confirmar corrección</h3>
+      <p id="devSettlementDescription" class="pos-modal-hint"></p>
+      <div class="dev-settlement-amount">
+        <span id="devSettlementAmountLabel">Diferencia</span>
+        <strong id="devSettlementAmountUsd">$0.00</strong>
+        <small id="devSettlementAmountBs">0 Bs</small>
+      </div>
+      <label id="devSettlementMethodWrap" class="dev-refund-method-wrap">
+        <span id="devSettlementMethodLabel">Forma de pago</span>
+        <select id="devSettlementMethod" class="dev-refund-method"></select>
+      </label>
+      <p id="devSettlementMsg" class="dev-msg" aria-live="polite"></p>
+      <div class="dev-settlement-actions">
+        <button type="button" id="devSettlementCancel" class="dev-btn">Cancelar</button>
+        <button type="button" id="devSettlementConfirm" class="dev-btn dev-btn-primary">Confirmar y emitir factura</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal conectar impresora -->
   <div id="posPrinterModal" class="pos-modal" style="display:none;">
     <div class="pos-modal-card">
@@ -453,7 +475,7 @@
   <script src="cliente.js?v=216"></script>
   <script src="admin-mobile.js?v=209"></script>
   <script src="caja-impresora.js?v=224"></script>
-  <script src="devoluciones.js?v=222"></script>
+  <script src="devoluciones.js?v=223"></script>
   <script src="caja-funcionalidades.js?v=239"></script>
   <div id="promoModal" class="promo-modal" data-setup-feature="promotions" style="display:none;">
     <div class="promo-modal-content">

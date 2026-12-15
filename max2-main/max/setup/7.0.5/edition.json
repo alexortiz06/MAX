@@ -8,6 +8,7 @@
     "iva": true,
     "cashClosing": true,
     "priceControl": false,
-    "invoiceHistoryPreview": false
+    "invoiceHistoryPreview": false,
+    "correctedReturns": false
   }
 }
