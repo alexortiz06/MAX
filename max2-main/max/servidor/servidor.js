@@ -589,7 +589,7 @@ async function requireSixDecimalStockSchema(conn, includeFugaMovimientos = false
   }
 }
 
-async function lockAndValidateSaleStock(conn, itemsInput) {
+async function lockAndValidateSaleStock(conn, itemsInput, options = {}) {
   if (!Array.isArray(itemsInput) || itemsInput.length === 0) {
     throw errorVenta('La venta debe incluir al menos un producto.');
   }
@@ -598,7 +598,8 @@ async function lockAndValidateSaleStock(conn, itemsInput) {
     ...item,
     id_producto: Number(item.id_producto),
     id_talla: item.id_talla == null || item.id_talla === '' ? null : Number(item.id_talla),
-    cantidad: Number(item.cantidad),
+    cantidad: item.cantidad == null || item.cantidad === '' ? null : Number(item.cantidad),
+    monto_bs: item.monto_bs == null || item.monto_bs === '' ? null : Number(item.monto_bs),
     precio_unitario: Number(item.precio_unitario) || 0,
     no_aplicar_promocion: !!item.no_aplicar_promocion,
     force_promotion_id: item.force_promotion_id ? Number(item.force_promotion_id) : null,
@@ -607,8 +608,11 @@ async function lockAndValidateSaleStock(conn, itemsInput) {
       : (item.id_categoria ? Number(item.id_categoria) : null)
   }));
   for (const item of items) {
+    const hasQuantity = Number.isFinite(item.cantidad) && item.cantidad > 0;
+    const hasAmountBs = item.monto_bs != null;
+    const hasValidAmountBs = hasAmountBs && Number.isFinite(item.monto_bs) && item.monto_bs > 0;
     if (!Number.isSafeInteger(item.id_producto) || item.id_producto <= 0 ||
-        !Number.isFinite(item.cantidad) || item.cantidad <= 0) {
+        (hasQuantity === hasAmountBs) || (hasAmountBs && !hasValidAmountBs)) {
       throw errorVenta('Cada detalle requiere un producto y una cantidad válida.');
     }
     if (item.id_talla != null && (!Number.isSafeInteger(item.id_talla) || item.id_talla <= 0)) {
@@ -650,6 +654,31 @@ async function lockAndValidateSaleStock(conn, itemsInput) {
     const product = products.get(item.id_producto);
     const unit = String(product.unidad_medida || 'UNIDAD').trim().toUpperCase();
     const isWeightOrVolume = ['KILO', 'KG', 'LITRO', 'L'].includes(unit);
+    if (item.monto_bs != null) {
+      if (!isWeightOrVolume) {
+        throw errorVenta('El monto en bolívares solo se puede usar para productos vendidos por kilo o litro.');
+      }
+      const tasa = Number(options.tasaDolar);
+      const ivaPorcentaje = Math.max(0, Number(options.ivaPorcentaje) || 0);
+      const precioUnitario = Number(product.precio_venta);
+      if (!(tasa > 0) || !(precioUnitario > 0) || !Number.isFinite(precioUnitario)) {
+        throw errorVenta('No se pudo calcular la cantidad por monto: revisa la tasa y el precio por kilo o litro.');
+      }
+      const precioUnitarioConIva = precioUnitario * (1 + ivaPorcentaje / 100);
+      item.cantidad = Math.floor(
+        (item.monto_bs / (tasa * precioUnitarioConIva)) * 1_000_000
+      ) / 1_000_000;
+      item.precio_unitario = precioUnitario;
+      if (!(item.cantidad > 0) || !Number.isFinite(item.cantidad)) {
+        throw errorVenta('El monto en bolívares es demasiado pequeño para calcular una cantidad válida.');
+      }
+      item.monto_bs_calculado = Number(
+        (item.cantidad * precioUnitarioConIva * tasa).toFixed(2)
+      );
+      if (!(item.monto_bs_calculado > 0)) {
+        throw errorVenta('El monto en bolívares es demasiado pequeño para generar una factura válida.');
+      }
+    }
     if (isWeightOrVolume) {
       const preciseQuantity = Number(item.cantidad.toFixed(6));
       if (Math.abs(preciseQuantity - item.cantidad) > 1e-9 || preciseQuantity <= 0) {
@@ -2423,8 +2452,10 @@ async function procesarDevolucionCorregida(req, res) {
   if (itemsCambio.some((item) =>
     !Number.isSafeInteger(Number(item && item.id_producto)) ||
     Number(item.id_producto) <= 0 ||
-    !Number.isFinite(Number(item.cantidad)) ||
-    Number(item.cantidad) <= 0 ||
+    (item.monto_bs == null
+      ? (!Number.isFinite(Number(item.cantidad)) || Number(item.cantidad) <= 0)
+      : (!Number.isFinite(Number(item.monto_bs)) || Number(item.monto_bs) <= 0 ||
+         (item.cantidad != null && item.cantidad !== ''))) ||
     (item.id_talla != null && item.id_talla !== '' &&
       (!Number.isSafeInteger(Number(item.id_talla)) || Number(item.id_talla) <= 0))
   )) {
@@ -2605,7 +2636,10 @@ async function procesarDevolucionCorregida(req, res) {
 
     let replacementStock = null;
     if (itemsCambio.length) {
-      replacementStock = await lockAndValidateSaleStock(conn, itemsCambio);
+      replacementStock = await lockAndValidateSaleStock(conn, itemsCambio, {
+        tasaDolar: tasa,
+        ivaPorcentaje
+      });
       for (const item of replacementStock.items) {
         const product = replacementStock.products.get(item.id_producto);
         const price = Number(product && product.precio_venta);
