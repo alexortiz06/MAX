@@ -1527,14 +1527,17 @@ async function detallesVentaParaDevolucion(idVenta) {
   const [cols] = await pool.query(
     "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'detalleventa'"
   );
+  const productHasUnit = await columnExists(pool, 'productos', 'unidad_medida');
   const names = (cols || []).map((c) => c.COLUMN_NAME);
   const hasDesc = names.includes('descuento_unitario');
   const hasDetailOrigin = setupEdition.features.correctedReturns && names.includes('id_detalle_origen');
   const descSql = hasDesc ? ', COALESCE(d.descuento_unitario, 0) AS descuento_unitario' : ', 0 AS descuento_unitario';
+  const unitSql = productHasUnit ? "COALESCE(p.unidad_medida, 'UNIDAD')" : "'UNIDAD'";
   const [det] = await pool.query(
     `SELECT d.id_detalle, d.id_producto, d.id_talla, d.cantidad, d.precio_unitario
             ${hasDetailOrigin ? ', d.id_detalle_origen' : ', NULL AS id_detalle_origen'}
             ${descSql},
+            ${unitSql} AS unidad_medida,
             COALESCE(t.nombre, '-') AS nombre_talla,
             COALESCE(p.nombre, p.marca, 'Producto') AS nombre_producto,
             COALESCE((SELECT SUM(dev.cantidad) FROM devoluciones dev
@@ -1560,6 +1563,7 @@ async function detallesVentaParaDevolucion(idVenta) {
       id_producto: d.id_producto,
       id_talla: d.id_talla,
       nombre_producto: d.nombre_producto,
+      unidad_medida: d.unidad_medida || 'UNIDAD',
       nombre_talla: d.nombre_talla,
       cantidad,
       devuelta: detalleCorregido ? 0 : devuelta,

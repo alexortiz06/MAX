@@ -79,6 +79,10 @@
     return (baseAcumulada - baseAnterior) + (ivaAcumulado - ivaAnterior);
   }
 
+  function roundMoney(value) {
+    return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
+  }
+
   function fmtQty(n) {
     const x = Number(n);
     if (!Number.isFinite(x)) return '0';
@@ -462,12 +466,17 @@
       if (!res.ok || !Array.isArray(data.productos)) {
         throw new Error(data.error || 'No se pudo consultar el catálogo.');
       }
+      const ivaPct = Math.max(0, Number(line.querySelector('.dev-qty[data-iva]')?.dataset.iva || 0));
       const detailId = Number(line.querySelector('[data-dev-return]')?.dataset.devReturn);
       productosCambioPorDetalle.set(detailId, new Map(data.productos.map((product) => [Number(product.id_producto), product])));
       select.innerHTML = '<option value="">Selecciona un producto</option>' + data.productos.map((product) => {
         const unit = normalizeUnit(product.unidad_medida);
         const unitPriceLabel = isWeightOrVolume(unit) ? ` / ${unitLabel(unit)}` : ' c/u';
-        const label = `${product.marca ? product.marca + ' - ' : ''}${product.nombre} · ${fmtMoney(product.precio_venta)}${unitPriceLabel}`;
+        const price = Number(product.precio_venta);
+        const priceLabel = ivaPct > 0
+          ? `${fmtMoney(price)} base + IVA ${ivaPct}% · ${fmtMoney(price * (1 + ivaPct / 100))}${unitPriceLabel}`
+          : `${fmtMoney(price)}${unitPriceLabel}`;
+        const label = `${product.marca ? product.marca + ' - ' : ''}${product.nombre} · ${priceLabel}`;
         return `<option value="${Number(product.id_producto)}">${escapeHtml(label)}</option>`;
       }).join('');
       if (!data.productos.length) select.innerHTML = '<option value="">No hay coincidencias</option>';
@@ -509,13 +518,16 @@
     const items = articulosCambioPorDetalle.get(detailId) || [];
     const target = line.querySelector('[data-dev-exchange-items]');
     if (!target) return;
+    const ivaPct = Math.max(0, Number(line.querySelector('.dev-qty[data-iva]')?.dataset.iva || 0));
     target.innerHTML = items.length
       ? items.map((item, index) => {
           const isMeasured = isWeightOrVolume(item.unidad_medida);
           const description = isMeasured
             ? `${escapeHtml(item.nombre)} · ${fmtQty(item.cantidad)} ${unitLabel(item.unidad_medida)} por ${fmtBs(item.monto_bs)}`
-            : `${escapeHtml(item.nombre)} · ${fmtQty(item.cantidad)} × ${fmtMoney(item.precio_unitario)}`;
-          const total = isMeasured ? fmtBs(item.monto_bs_calculado) : fmtMoney(item.cantidad * item.precio_unitario);
+            : `${escapeHtml(item.nombre)} · ${fmtQty(item.cantidad)} × ${fmtMoney(item.precio_unitario * (1 + ivaPct / 100))} c/u con IVA`;
+          const itemBase = roundMoney(item.cantidad * item.precio_unitario);
+          const itemTotal = roundMoney(itemBase + roundMoney(itemBase * ivaPct / 100));
+          const total = isMeasured ? fmtBs(item.monto_bs_calculado) : fmtMoney(itemTotal);
           return `<div class="dev-exchange-item">
             <span>${description}</span>
             <strong>${total}</strong>
@@ -593,8 +605,8 @@
       id_talla: sizeId,
       ...(amountMode
         ? { monto_bs: amountBs, monto_bs_calculado: amountBsCalculated }
-        : { cantidad: quantity }),
-      cantidad: amountMode ? quantity : undefined,
+        : {}),
+      cantidad: quantity,
       precio_unitario: unitPrice,
       unidad_medida: normalizeUnit(product.unidad_medida),
       nombre: `${product.marca ? product.marca + ' - ' : ''}${product.nombre}${sizeId ? ` · ${sizeSelect.selectedOptions[0].textContent.split(' · ')[0]}` : ''}`
@@ -632,16 +644,24 @@
         ? Number(await window._caja.getTasa())
         : 0;
       if (!(tasa > 0)) throw new Error('No hay una tasa válida para calcular la corrección.');
-      const input = line.querySelector('.dev-qty');
+      const input = line.querySelector('.dev-qty[data-iva]');
+      if (!input) throw new Error('No se pudieron leer los precios e impuestos de la devolución.');
       const returnedAmount = calcRefundAmount(
         Number(input.dataset.base || 0),
         Number(input.dataset.iva || 0),
         Number(input.dataset.returned || 0),
         cantidad
       );
-      const replacementBase = itemsCambio.reduce((sum, item) => sum + item.precio_unitario * item.cantidad, 0);
-      const replacementTotal = Math.round(replacementBase * (1 + Number(input.dataset.iva || 0) / 100) * 100) / 100;
-      const difference = Math.round(((tipo === 'CAMBIO' ? replacementTotal : 0) - returnedAmount) * 100) / 100;
+      const replacementBase = roundMoney(itemsCambio.reduce(
+        (sum, item) => sum + item.precio_unitario * item.cantidad,
+        0
+      ));
+      const replacementIva = roundMoney(replacementBase * Number(input.dataset.iva || 0) / 100);
+      const replacementTotal = roundMoney(replacementBase + replacementIva);
+      const difference = roundMoney((tipo === 'CAMBIO' ? replacementTotal : 0) - returnedAmount);
+      if (![returnedAmount, replacementBase, replacementTotal, difference].every(Number.isFinite)) {
+        throw new Error('No se pudo calcular un saldo válido para el cambio. Revisa los productos y cantidades.');
+      }
       pendingCorrection = {
         id_detalle: Number(idDetalle),
         cantidad,
@@ -682,7 +702,7 @@
         : 'El valor del producto devuelto coincide con el de los productos nuevos.';
     if (amountLabel) amountLabel.textContent = due ? 'A cobrar' : refund ? 'A reembolsar' : 'Diferencia';
     if (amountUsd) amountUsd.textContent = fmtMoney(Math.abs(operation.diferencia));
-    if (amountBs) amountBs.textContent = `${Math.round(Math.abs(operation.diferencia) * operation.tasa_dolar).toLocaleString('es-VE')} Bs`;
+    if (amountBs) amountBs.textContent = fmtBs(Math.abs(operation.diferencia) * operation.tasa_dolar);
     if (methodLabel) methodLabel.textContent = due ? 'Forma de pago del cliente' : 'Forma de reembolso';
     if (methodWrap) methodWrap.style.display = due || refund ? '' : 'none';
     if (methodSelect) {
