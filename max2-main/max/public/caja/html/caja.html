@@ -323,8 +323,8 @@
           <div id="posPagoDescuentoWrap" style="display:none;"><span>Promociones</span><strong id="posPagoDescuentoUsd">0.00</strong></div>
           <div><span>Base $</span><strong id="posPagoBaseUsd">0.00</strong></div>
           <div id="posPagoIvaWrap" style="display:none;"><span id="posPagoIvaLabel">IVA</span><strong id="posPagoIvaUsd">0.00</strong></div>
-          <div><span>Total $</span><strong id="posPagoTotalUsd">0.00</strong></div>
-          <div class="accent"><span>Total Bs</span><strong id="posPagoTotalBs">0.00</strong></div>
+          <div><span id="posPagoTotalLabel">Total $</span><strong id="posPagoTotalUsd">0.00</strong></div>
+          <div class="accent"><span id="posPagoTotalBsLabel">Total Bs</span><strong id="posPagoTotalBs">0.00</strong></div>
         </div>
       </header>
       <div class="pos-pago-body">
@@ -385,7 +385,7 @@
         <div class="dev-hero-copy">
           <p class="dev-kicker">Caja · Reembolsos</p>
           <h3>Devoluciones</h3>
-          <p class="dev-sub">Busca el ticket, elige cuánto devolver y confirma. El dinero se calcula solo y el stock vuelve al inventario.</p>
+          <p class="dev-sub">Busca el ticket, selecciona los productos y pásalos al carrito. Confirma la devolución desde el pago normal de caja.</p>
           <div class="dev-hero-chips">
             <span>Plazo 48 horas</span>
             <span>Stock al instante</span>
@@ -413,28 +413,6 @@
         </div>
         <p id="devolucionMsg" class="dev-msg" aria-live="polite"></p>
         <div id="ventasClienteDevolucion" class="dev-results"></div>
-      </div>
-    </div>
-  </div>
-
-  <div id="devSettlementModal" class="pos-modal" data-setup-feature="correctedReturns" style="display:none;">
-    <div class="pos-modal-card dev-settlement-card">
-      <button type="button" class="pos-modal-close" id="devSettlementClose">&times;</button>
-      <h3 id="devSettlementTitle" style="margin-top:0;">Confirmar corrección</h3>
-      <p id="devSettlementDescription" class="pos-modal-hint"></p>
-      <div class="dev-settlement-amount">
-        <span id="devSettlementAmountLabel">Diferencia</span>
-        <strong id="devSettlementAmountUsd">$0.00</strong>
-        <small id="devSettlementAmountBs">0 Bs</small>
-      </div>
-      <label id="devSettlementMethodWrap" class="dev-refund-method-wrap">
-        <span id="devSettlementMethodLabel">Forma de pago</span>
-        <select id="devSettlementMethod" class="dev-refund-method"></select>
-      </label>
-      <p id="devSettlementMsg" class="dev-msg" aria-live="polite"></p>
-      <div class="dev-settlement-actions">
-        <button type="button" id="devSettlementCancel" class="dev-btn">Cancelar</button>
-        <button type="button" id="devSettlementConfirm" class="dev-btn dev-btn-primary">Confirmar y emitir factura</button>
       </div>
     </div>
   </div>
@@ -475,8 +453,8 @@
   <script src="cliente.js?v=216"></script>
   <script src="admin-mobile.js?v=209"></script>
   <script src="caja-impresora.js?v=224"></script>
-  <script src="devoluciones.js?v=223"></script>
-  <script src="caja-funcionalidades.js?v=239"></script>
+  <script src="devoluciones.js?v=224"></script>
+  <script src="caja-funcionalidades.js?v=240"></script>
   <div id="promoModal" class="promo-modal" data-setup-feature="promotions" style="display:none;">
     <div class="promo-modal-content">
       <button id="promoModalClose" class="btn" style="float:right;">Cerrar</button>

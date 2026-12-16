@@ -1,5 +1,6 @@
 // JS para mejorar la experiencia de Caja: carrito, cálculo y visualización de promociones
 let cajaCart = [];
+let cajaReturnDraft = null;
 let productosCache = [];
 let productosCajaLoadPromise = null;
 let productosCajaRetryTimer = null;
@@ -164,7 +165,7 @@ function lineTotalsItem(it, descuentoUsd = 0) {
 }
 
 /** Totales de ticket: Bs = suma de líneas ya redondeadas (igual que pago y factura). */
-function computeCartMoneyTotals(items, tasaOverride) {
+function computeCartMoneyTotals(items, tasaOverride, ivaPctOverride) {
   const tasa = Number(tasaOverride != null ? tasaOverride : tasaState.price) || 0;
   let subtotalUsd = 0;
   let descuentosUsd = 0;
@@ -177,7 +178,7 @@ function computeCartMoneyTotals(items, tasaOverride) {
     totalBsLineas += lt.lineBs;
   });
   const totalUsdNeto = Math.max(0, subtotalUsd - descuentosUsd);
-  const ivaCalc = calcConIva(totalUsdNeto);
+  const ivaCalc = calcConIva(totalUsdNeto, ivaPctOverride);
   const baseBs = CAJA_MAYOR_MODE
     ? roundBsPos(totalBsLineas)
     : roundBsPos(totalBsLineas);
@@ -329,8 +330,19 @@ function startTasaStream() {
 
 function recalcCartFromTasa() {
   const tasa = Number(tasaState.price || 0);
+  if (cajaReturnDraft && tasa > 0) cajaReturnDraft.tasa_dolar = tasa;
   cajaCart.forEach((it) => {
     if (CAJA_MAYOR_MODE) return;
+    if (cajaReturnDraft && isPesoVolumenUnidad(it.unidad_medida) && Number(it.monto_bs_cambio) > 0) {
+      const ivaPct = Number(cajaReturnDraft.iva_porcentaje || 0);
+      const amountBs = Number(it.monto_bs_cambio);
+      const unitPrice = Number(it.precio_unitario || 0);
+      if (tasa > 0 && unitPrice > 0) {
+        it.cantidad = Math.floor((amountBs / (tasa * unitPrice * (1 + ivaPct / 100))) * 1_000_000) / 1_000_000;
+      }
+      it.precio_unitario_bs = roundBsPos(Number(it.precio_unitario || 0) * tasa);
+      return;
+    }
     if (it && it.monto_bs_venta != null && Number(it.monto_bs_venta) > 0 && isPesoVolumenUnidad(it.unidad_medida)) return;
     it.precio_unitario_bs = roundBsEntero(roundMoney(it.precio_unitario) * tasa);
   });
@@ -342,10 +354,18 @@ function recalcCartFromTasa() {
   }
   if (typeof pagoState !== 'undefined' && pagoState && pagoState.abierto) {
     pagoState.tasa = tasa;
-    const money = computeCartMoneyTotals(pagoState.cartSnapshot || cajaCart, tasa);
+    const money = computeCartMoneyTotals(
+      cajaReturnDraft ? cajaCart : (pagoState.cartSnapshot || cajaCart),
+      tasa,
+      cajaReturnDraft ? Number(cajaReturnDraft.iva_porcentaje || 0) : null
+    );
+    const netUsd = cajaReturnDraft
+      ? roundMoney(money.totalUsd - Number(cajaReturnDraft.monto_usd || 0))
+      : money.totalUsd;
     pagoState.tasa = tasa;
-    pagoState.totalUsd = money.totalUsd;
-    pagoState.totalBs = money.totalBs;
+    pagoState.totalUsd = cajaReturnDraft ? Math.abs(netUsd) : money.totalUsd;
+    pagoState.totalBs = cajaReturnDraft ? Math.abs(roundMoney(netUsd * tasa)) : money.totalBs;
+    pagoState.settlementSign = netUsd < -0.009 ? -1 : 1;
     pagoState.subtotalUsd = money.subtotalUsd;
     pagoState.descuentosUsd = money.descuentosUsd;
     pagoState.baseNetoUsd = money.ivaCalc.neto;
@@ -354,7 +374,18 @@ function recalcCartFromTasa() {
     pagoState.baseNetaBs = money.baseBs;
     const ivaBs = money.ivaBs;
     const totEl = document.getElementById('posPagoTotalBs');
-    if (totEl) totEl.textContent = fmtBs(pagoState.totalBs);
+    const totalUsdEl = document.getElementById('posPagoTotalUsd');
+    const negativeBalance = cajaReturnDraft && netUsd < -0.009;
+    if (totEl) totEl.textContent = `${negativeBalance ? '−' : ''}${fmtBs(pagoState.totalBs)}`;
+    if (totalUsdEl) totalUsdEl.textContent = `${negativeBalance ? '−' : ''}${fmtVe(pagoState.totalUsd)}`;
+    const totalLabel = document.getElementById('posPagoTotalLabel');
+    if (totalLabel) totalLabel.textContent = cajaReturnDraft
+      ? (negativeBalance ? 'A devolver $' : 'Saldo $')
+      : 'Total $';
+    const totalBsLabel = document.getElementById('posPagoTotalBsLabel');
+    if (totalBsLabel) totalBsLabel.textContent = cajaReturnDraft
+      ? (negativeBalance ? 'A devolver Bs' : 'Saldo Bs')
+      : 'Total Bs';
     const ivaEl = document.getElementById('posPagoIvaBs');
     if (ivaEl) ivaEl.textContent = fmtBs(ivaBs);
     if (typeof renderPagoLines === 'function') renderPagoLines();
@@ -372,13 +403,15 @@ function assetUrl(path) {
   return base ? base + path : path;
 }
 
-function calcConIva(netoUsd) {
+function calcConIva(netoUsd, ivaPctOverride = null) {
   const neto = Math.max(0, Number(netoUsd) || 0);
-  if (!ivaState.activo) {
+  const hasOverride = ivaPctOverride != null && Number.isFinite(Number(ivaPctOverride));
+  const activo = hasOverride ? Number(ivaPctOverride) > 0 : ivaState.activo;
+  if (!activo) {
     const t = roundUpMoney(neto);
     return { neto: t, iva: 0, total: t, pct: 0, activo: false };
   }
-  const pct = Number(ivaState.porcentaje) || 16;
+  const pct = hasOverride ? Number(ivaPctOverride) : (Number(ivaState.porcentaje) || 16);
   const ivaRaw = neto * (pct / 100);
   const total = roundUpMoney(neto + ivaRaw);
   const iva = roundUpMoney(Math.max(0, total - neto));
@@ -839,7 +872,7 @@ async function loadPromociones() {
     }
     const data = await res.json();
     promocionesCache = data.promociones || [];
-    if (cajaCart.length > 0) renderCart();
+    if (cajaCart.length > 0 || cajaReturnDraft) renderCart();
   } catch (e) {
     console.warn('[LOAD PROMOCIONES]', e && e.message ? e.message : e);
     promocionesCache = [];
@@ -1013,7 +1046,7 @@ async function onAgregarAlCarrito(extra = null) {
     nombre: prod ? (prod.nombre || prod.marca) : 'Producto',
     id_categoria: categoriaFinal,
     idCategoria: categoriaFinal, // también enviar como idCategoria para el servidor
-    no_aplicar_promocion: CAJA_MAYOR_MODE,
+    no_aplicar_promocion: CAJA_MAYOR_MODE || !!cajaReturnDraft,
     force_promotion_id: null,
     unidad_medida: prod ? (prod.unidad_medida || 'UNIDAD') : 'UNIDAD'
   };
@@ -1024,6 +1057,10 @@ async function onAgregarAlCarrito(extra = null) {
     // Precio exacto para que línea = Bs digitados (sin deriva por redondeo)
     if (extra.precio_unitario != null) nuevo.precio_unitario = Number(extra.precio_unitario);
     if (extra.precio_unitario_bs != null) nuevo.precio_unitario_bs = Number(extra.precio_unitario_bs);
+  }
+  if (cajaReturnDraft && isPesoVolumenUnidad(nuevo.unidad_medida) && nuevo.monto_bs_venta != null) {
+    nuevo.monto_bs_cambio = Number(nuevo.monto_bs_venta);
+    delete nuevo.monto_bs_venta;
   }
   if (!esPeso) {
     nuevo.precio_unitario = roundMoney(nuevo.precio_unitario);
@@ -1286,7 +1323,7 @@ function calcularDescuento(promocion, subtotal, subtotalCarrito, item) {
 
 function renderCart() {
   const cont = document.getElementById('ventaDetalle');
-  if (cajaCart.length === 0) {
+  if (cajaCart.length === 0 && !cajaReturnDraft) {
     if (cont) cont.innerHTML = '<div class="item">Carrito vacío. Agrega productos para la venta.</div>';
     if (typeof syncPosTicketUI === 'function') syncPosTicketUI(0, 0, 0, 0);
     return;
@@ -1315,6 +1352,8 @@ function renderCart() {
   let html = '';
   let total = 0; let totalDescuentos = 0;
   let total_bs = 0; let totalDescuentos_bs = 0;
+  const returnCreditUsd = cajaReturnDraft ? Number(cajaReturnDraft.monto_usd || 0) : 0;
+  const returnCreditBs = tasaState.price > 0 ? roundMoney(returnCreditUsd * Number(tasaState.price)) : 0;
   cajaCart.forEach((it, idx) => {
     console.log(`\n--- Evaluando item ${idx} ---`);
     const calc = aplicarMejorPromocion(it);
@@ -1386,8 +1425,36 @@ function renderCart() {
       </div>
     </div>`;
   });
+  if (cajaReturnDraft) {
+    html += `<div class="item" style="border-left:4px solid #dc2626;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <strong style="color:#b91c1c;">Devolución · ${cajaReturnDraft.nombre || 'Producto devuelto'}</strong>
+        <button class="btn btn-small secondary" onclick="window._caja && window._caja.clearReturnDraft()" style="padding:6px 12px;">Quitar devolución</button>
+      </div>
+      <div style="display:flex;justify-content:space-between;font-weight:700;color:#b91c1c;">
+        <span>${fmtQty(cajaReturnDraft.cantidad)} ${cajaReturnDraft.unidad || 'unidades'} · crédito al cliente</span>
+        <span>−$${returnCreditUsd.toFixed(2)} (~−Bs ${fmtBs(returnCreditBs)})</span>
+      </div>
+    </div>`;
+  }
   // Footer con totales usando clases CSS
   const totalClass = totalDescuentos > 0 ? 'total-con-descuento' : '';
+  const cartMoney = computeCartMoneyTotals(
+    cajaCart,
+    null,
+    cajaReturnDraft ? Number(cajaReturnDraft.iva_porcentaje || 0) : null
+  );
+  const netUsd = cajaReturnDraft ? roundMoney(cartMoney.totalUsd - returnCreditUsd) : total;
+  const netBs = cajaReturnDraft ? roundMoney(cartMoney.totalBs - returnCreditBs) : total_bs;
+  const netLabel = cajaReturnDraft
+    ? (netUsd < -0.009 ? 'A devolver: ' : 'Saldo a pagar: ')
+    : 'Total a pagar: ';
+  const displayNetUsd = cajaReturnDraft
+    ? `${netUsd < -0.009 ? '−' : ''}$${Math.abs(netUsd).toFixed(2)} (~Bs ${fmtBs(Math.abs(netBs))})`
+    : `$${total.toFixed(2)} (~Bs ${fmtBs(total_bs)})`;
+  const displayNetBs = cajaReturnDraft
+    ? `${netBs < -0.009 ? '−' : ''}Bs ${fmtBs(Math.abs(netBs))}`
+    : `Bs ${fmtBs(total_bs)}`;
   html += `<div class="item ${totalClass}">
     <div style="display:flex;justify-content:space-between;align-items:center;font-size:1.1em;">
       ${totalDescuentos > 0 ? `
@@ -1402,8 +1469,8 @@ function renderCart() {
           <span style="font-weight:600;">${CAJA_MAYOR_MODE ? `Bs ${fmtBs(total_bs + totalDescuentos_bs)}` : `$${(total + totalDescuentos).toFixed(2)} (~Bs ${fmtBs(total_bs + totalDescuentos_bs)})`}</span>
         </div>
         <div style="border-top:2px solid #4caf50;padding-top:8px;margin-top:8px;">
-          <span style="color:#666;font-size:0.95em;">Total a pagar: </span>
-          <span class="total-final">${CAJA_MAYOR_MODE ? `Bs ${fmtBs(total_bs)}` : `$${total.toFixed(2)} (~Bs ${fmtBs(total_bs)})`}</span>
+          <span style="color:#666;font-size:0.95em;">${netLabel}</span>
+          <span class="total-final">${CAJA_MAYOR_MODE ? displayNetBs : displayNetUsd}</span>
         </div>
       </div>
     </div>
@@ -1417,6 +1484,69 @@ function renderCart() {
 }
 
 window.removeCartItem = function(idx) { cajaCart.splice(idx,1); renderCart(); };
+function startReturnCorrection(draft) {
+  if (cajaReturnDraft) {
+    showNotification('Ya hay una devolución o cambio pendiente en este ticket.', 'error', 4000);
+    return false;
+  }
+  if (!draft || !Number.isSafeInteger(Number(draft.id_detalle)) || !(Number(draft.cantidad) > 0)) {
+    showNotification('No se pudo preparar la devolución. Vuelve a buscar el ticket.', 'error', 4000);
+    return false;
+  }
+  cajaReturnDraft = {
+    id_detalle: Number(draft.id_detalle),
+    cantidad: Number(draft.cantidad),
+    monto_usd: roundMoney(Number(draft.monto_usd || 0)),
+    iva_porcentaje: Math.max(0, Number(draft.iva_porcentaje || 0)),
+    tasa_dolar: Number(draft.tasa_dolar || tasaState.price || 0),
+    nombre: String(draft.nombre || 'Producto devuelto'),
+    unidad: String(draft.unidad || 'unidades'),
+    tipo_operacion: draft.tipo_operacion === 'CAMBIO' ? 'CAMBIO' : 'DEVOLUCION'
+  };
+  if (!(cajaReturnDraft.tasa_dolar > 0)) {
+    cajaReturnDraft = null;
+    showNotification('No hay una tasa de cambio válida para preparar la devolución.', 'error', 4000);
+    return false;
+  }
+  cajaCart.forEach((item) => {
+    item.no_aplicar_promocion = true;
+    if (isPesoVolumenUnidad(item.unidad_medida) && Number(item.monto_bs_venta) > 0) {
+      item.monto_bs_cambio = Number(item.monto_bs_venta);
+      item.cantidad = Math.floor(
+        (item.monto_bs_cambio / (cajaReturnDraft.tasa_dolar * Number(item.precio_unitario) * (1 + cajaReturnDraft.iva_porcentaje / 100))) * 1_000_000
+      ) / 1_000_000;
+      delete item.monto_bs_venta;
+    }
+  });
+  (Array.isArray(draft.items_cambio) ? draft.items_cambio : []).forEach((item) => {
+    const unitPrice = roundMoney(Number(item.precio_unitario || 0));
+    const quantity = Number(item.cantidad || 0);
+    if (!(Number(item.id_producto) > 0) || !(unitPrice > 0) || !(quantity > 0)) return;
+    cajaCart.push({
+      id_producto: Number(item.id_producto),
+      id_talla: item.id_talla == null ? null : Number(item.id_talla),
+      cantidad: quantity,
+      precio_unitario: unitPrice,
+      precio_unitario_bs: roundBsPos(unitPrice * cajaReturnDraft.tasa_dolar),
+      ...(item.monto_bs != null ? { monto_bs_cambio: Number(item.monto_bs) } : {}),
+      nombre: item.nombre || 'Producto',
+      unidad_medida: item.unidad_medida || 'UNIDAD',
+      id_categoria: item.id_categoria || null,
+      idCategoria: item.id_categoria || null,
+      no_aplicar_promocion: true,
+      force_promotion_id: null
+    });
+  });
+  if (typeof window.cerrarDevolucionesPanel === 'function') window.cerrarDevolucionesPanel();
+  renderCart();
+  showNotification('Devolución preparada en caja. Revisa el saldo y continúa con Pagar.', 'ok', 3500);
+  return true;
+}
+
+function clearReturnDraft() {
+  cajaReturnDraft = null;
+  renderCart();
+}
 
 const FORMAS_PAGO_POS = [
   { id: 'efectivo', label: 'Efectivo', shortcut: 'F1', color: '#059669', moneda: 'bs' },
@@ -1512,21 +1642,21 @@ function isUsdForma(label) {
 }
 
 function pagoRestanteBs() {
-  const pagado = pagoState.lineas.reduce((s, l) => s + Number(l.monto_bs || 0), 0);
+  const pagado = pagoState.lineas.reduce((s, l) => s + Math.abs(Number(l.monto_bs || 0)), 0);
   return Math.max(0, Number(pagoState.totalBs || 0) - pagado);
 }
 
 function pagoRestanteUsd() {
-  const pagado = pagoState.lineas.reduce((s, l) => s + Number(l.monto_usd || 0), 0);
+  const pagado = pagoState.lineas.reduce((s, l) => s + Math.abs(Number(l.monto_usd || 0)), 0);
   return Math.max(0, Number(pagoState.totalUsd || 0) - pagado);
 }
 
 function pagoPagadoBs() {
-  return pagoState.lineas.reduce((s, l) => s + Number(l.monto_bs || 0), 0);
+  return pagoState.lineas.reduce((s, l) => s + Math.abs(Number(l.monto_bs || 0)), 0);
 }
 
 function pagoPagadoUsd() {
-  return pagoState.lineas.reduce((s, l) => s + Number(l.monto_usd || 0), 0);
+  return pagoState.lineas.reduce((s, l) => s + Math.abs(Number(l.monto_usd || 0)), 0);
 }
 
 function pagoCambioTotals() {
@@ -1578,13 +1708,14 @@ function renderPagoLines() {
     tbody.innerHTML = '<tr class="empty"><td colspan="3">Selecciona una forma de pago a la izquierda</td></tr>';
   } else {
     tbody.innerHTML = pagoState.lineas.map((l, idx) => {
+      const sign = Number(l.monto_usd || l.monto_bs || 0) < 0 ? '−' : '';
       const extra = (Number(l.cambio_usd || 0) > 0.001 || Number(l.cambio_bs || 0) > 0.01)
         ? `<div class="pos-pago-line-cambio">Recibido ${l.moneda === 'usd' ? '$' + fmtVe(l.recibido_usd) : fmtBs(l.recibido_bs) + ' Bs'} · Cambio ${l.moneda === 'usd' ? '$' + fmtVe(l.cambio_usd) : fmtBs(l.cambio_bs) + ' Bs'}</div>`
         : '';
       return `<tr class="pos-pago-line ${pagoState.selectedIdx === idx ? 'selected' : ''}" data-idx="${idx}">
         <td>${l.forma_pago}${extra}</td>
-        <td class="r">${fmtBs(l.monto_bs)}</td>
-        <td class="r">$${fmtVe(l.monto_usd)}</td>
+        <td class="r">${sign}${fmtBs(Math.abs(Number(l.monto_bs || 0)))}</td>
+        <td class="r">${sign}$${fmtVe(Math.abs(Number(l.monto_usd || 0)))}</td>
       </tr>`;
     }).join('');
     tbody.querySelectorAll('.pos-pago-line').forEach((tr) => {
@@ -1599,12 +1730,21 @@ function renderPagoLines() {
   const pagadoBs = pagoPagadoBs();
   const pagadoUsd = pagoPagadoUsd();
   const cambio = pagoCambioTotals();
+  const refund = pagoState.returnCorrection && pagoState.settlementSign < 0;
+  const restanteLabel = restBox && restBox.querySelector('div:first-child');
+  if (restanteLabel) restanteLabel.firstChild.textContent = refund ? 'Por reembolsar: ' : 'Restante: ';
+  const pagadoLabel = pagadoEl && pagadoEl.parentElement;
+  if (pagadoLabel) pagadoLabel.firstChild.textContent = refund ? 'Reembolsado: ' : 'Pagado: ';
+  const methodLabel = document.querySelector('.pos-pago-methods-label');
+  if (methodLabel) methodLabel.textContent = refund ? 'Formas de reembolso' : 'Formas de pago';
   if (restBsEl) restBsEl.textContent = fmtBs(restanteBs);
   if (restUsdEl) restUsdEl.textContent = fmtVe(restanteUsd);
   if (pagadoEl) pagadoEl.textContent = fmtBs(pagadoBs) + ' Bs';
   if (pagadoUsdEl) pagadoUsdEl.textContent = '· $' + fmtVe(pagadoUsd);
   if (restBox) restBox.classList.toggle('done', restanteUsd <= 0.01 && restanteBs <= 0.05);
-  if (confirmBtn) confirmBtn.disabled = !(restanteUsd <= 0.01 && pagoState.lineas.length > 0);
+  const noDifferenceCorrection = pagoState.returnCorrection &&
+    pagoState.totalUsd < 0.01;
+  if (confirmBtn) confirmBtn.disabled = !(restanteUsd <= 0.01 && (pagoState.lineas.length > 0 || noDifferenceCorrection));
   if (cambioBox && cambioTxt) {
     if (cambio.usd > 0.001 || cambio.bs > 0.01) {
       cambioBox.style.display = 'block';
@@ -1623,17 +1763,20 @@ function beginAddPago(formaLabel) {
   const input = document.getElementById('posPagoAmountInput');
   const label = document.getElementById('posPagoAmountLabel');
   const hint = document.getElementById('posPagoAmountHint');
+  const refund = pagoState.returnCorrection && pagoState.settlementSign < 0;
   const restante = usd ? pagoRestanteUsd() : pagoRestanteBs();
   if ((usd && restante <= 0.01) || (!usd && restante <= 0.05)) {
     showNotification('Ya está cubierto el total', 'info', 2000);
     return;
   }
   if (label) label.textContent = usd
-    ? `Monto en dólares ($) · ${formaLabel}`
-    : `Monto en bolívares (Bs) · ${formaLabel}`;
-  if (hint) hint.textContent = usd
-    ? 'Ingresa cuántos $ recibió. Si da de más, verás el cambio a devolver.'
-    : 'Ingresa cuántos Bs recibió. Si da de más, verás el cambio a devolver.';
+    ? `Monto en dólares ($) ${refund ? 'a reembolsar' : 'recibido'} · ${formaLabel}`
+    : `Monto en bolívares (Bs) ${refund ? 'a reembolsar' : 'recibido'} · ${formaLabel}`;
+  if (hint) hint.textContent = refund
+    ? 'Indica el monto que entregarás al cliente; no puede superar el saldo a devolver.'
+    : usd
+      ? 'Ingresa cuántos $ recibió. Si da de más, verás el cambio a devolver.'
+      : 'Ingresa cuántos Bs recibió. Si da de más, verás el cambio a devolver.';
   if (box) box.style.display = 'block';
   if (input) {
     input.value = usd ? restante.toFixed(2) : String(roundBsPos(restante));
@@ -1655,6 +1798,15 @@ function commitAddPago() {
   const redondearBs = CAJA_MAYOR_MODE ? roundBsPos : roundBsEntero;
   const toleranciaBs = 0.5;
   const moneda = pagoState.pendingMoneda || (isUsdForma(forma) ? 'usd' : 'bs');
+  const paymentSign = pagoState.returnCorrection && pagoState.settlementSign < 0 ? -1 : 1;
+  if (paymentSign < 0) {
+    const remaining = moneda === 'usd' ? pagoRestanteUsd() : pagoRestanteBs();
+    const tolerance = moneda === 'usd' ? 0.001 : 0.5;
+    if (recibido > remaining + tolerance) {
+      alert('El monto a reembolsar no puede superar el saldo pendiente.');
+      return;
+    }
+  }
   let aplicadoUsd = 0;
   let aplicadoBs = 0;
   let recibidoUsd = 0;
@@ -1670,7 +1822,7 @@ function commitAddPago() {
     // tolerancia de redondeo
     if (recibidoUsd + 0.001 >= restUsd) aplicadoUsd = restUsd;
     aplicadoBs = tasa > 0 ? redondearBs(aplicadoUsd * tasa) : 0;
-    cambioUsd = Math.max(0, Number((recibidoUsd - aplicadoUsd).toFixed(4)));
+    cambioUsd = paymentSign < 0 ? 0 : Math.max(0, Number((recibidoUsd - aplicadoUsd).toFixed(4)));
     cambioBs = tasa > 0 ? redondearBs(cambioUsd * tasa) : 0;
   } else {
     const restBs = pagoRestanteBs();
@@ -1684,7 +1836,7 @@ function commitAddPago() {
     } else {
       aplicadoUsd = tasa > 0 ? aplicadoBs / tasa : 0;
     }
-    cambioBs = Math.max(0, redondearBs(recibidoBs - aplicadoBs));
+    cambioBs = paymentSign < 0 ? 0 : Math.max(0, redondearBs(recibidoBs - aplicadoBs));
     cambioUsd = tasa > 0 ? Number((cambioBs / tasa).toFixed(4)) : 0;
   }
 
@@ -1696,8 +1848,8 @@ function commitAddPago() {
   pagoState.lineas.push({
     forma_pago: forma,
     moneda,
-    monto_bs: redondearBs(aplicadoBs),
-    monto_usd: Number(aplicadoUsd.toFixed(4)),
+    monto_bs: paymentSign * redondearBs(aplicadoBs),
+    monto_usd: paymentSign * Number(aplicadoUsd.toFixed(4)),
     recibido_bs: redondearBs(recibidoBs),
     recibido_usd: Number(recibidoUsd.toFixed(4)),
     cambio_bs: redondearBs(cambioBs),
@@ -1769,7 +1921,7 @@ function limpiarValidacionClienteCaja() {
 }
 
 function abrirDesglosePago() {
-  if (cajaCart.length === 0) { alert('Carrito vacío'); return; }
+  if (cajaCart.length === 0 && !cajaReturnDraft) { alert('Carrito vacío'); return; }
   limpiarValidacionClienteCaja();
   if (!(tasaState.price > 0)) {
     avisosTasaAdmin('No hay tasa del dólar. El administrador debe fijarla en Impuestos / IVA.');
@@ -1808,11 +1960,19 @@ function abrirDesglosePagoInner() {
       line_bs: lt.lineBs
     };
   });
-  const money = computeCartMoneyTotals(cartSnapshot);
+  const money = computeCartMoneyTotals(
+    cartSnapshot,
+    null,
+    cajaReturnDraft ? Number(cajaReturnDraft.iva_porcentaje || 0) : null
+  );
   const tasa = money.tasa;
   const ivaCalc = money.ivaCalc;
-  const totalUsd = money.totalUsd;
-  const totalBs = money.totalBs;
+  const returnCreditUsd = cajaReturnDraft ? Number(cajaReturnDraft.monto_usd || 0) : 0;
+  const netUsd = cajaReturnDraft ? roundMoney(money.totalUsd - returnCreditUsd) : money.totalUsd;
+  const totalUsd = cajaReturnDraft ? Math.abs(netUsd) : money.totalUsd;
+  const totalBs = cajaReturnDraft
+    ? Math.abs(roundMoney(netUsd * tasa))
+    : money.totalBs;
   const subtotalUsd = money.subtotalUsd;
   const descuentosUsd = money.descuentosUsd;
 
@@ -1821,6 +1981,8 @@ function abrirDesglosePagoInner() {
     totalUsd,
     totalBs,
     tasa,
+    returnCorrection: !!cajaReturnDraft,
+    settlementSign: netUsd < -0.009 ? -1 : 1,
     cliente,
     cartSnapshot,
     subtotalUsd,
@@ -1852,14 +2014,26 @@ function abrirDesglosePagoInner() {
   setTxt('posPagoDescuentoUsd', '$' + fmtVe(pagoState.descuentosUsd));
   setTxt('posPagoBaseUsd', fmtVe(ivaCalc.neto));
   setTxt('posPagoIvaUsd', fmtVe(ivaCalc.iva));
-  setTxt('posPagoTotalUsd', fmtVe(totalUsd));
-  setTxt('posPagoTotalBs', fmtBs(totalBs));
+  setTxt('posPagoTotalUsd', `${cajaReturnDraft && netUsd < -0.009 ? '−' : ''}${fmtVe(totalUsd)}`);
+  setTxt('posPagoTotalBs', `${cajaReturnDraft && netUsd < -0.009 ? '−' : ''}${fmtBs(totalBs)}`);
+  const totalLabel = document.getElementById('posPagoTotalLabel');
+  if (totalLabel) totalLabel.textContent = cajaReturnDraft
+    ? (netUsd < -0.009 ? 'A devolver $' : 'Saldo $')
+    : 'Total $';
+  const totalBsLabel = document.getElementById('posPagoTotalBsLabel');
+  if (totalBsLabel) totalBsLabel.textContent = cajaReturnDraft
+    ? (netUsd < -0.009 ? 'A devolver Bs' : 'Saldo Bs')
+    : 'Total Bs';
+  const ivaLabelText = document.getElementById('posPagoIvaLabel');
+  if (ivaLabelText) ivaLabelText.textContent = ivaCalc.activo ? 'IVA de productos nuevos' : 'IVA';
   const ivaWrap = document.getElementById('posPagoIvaWrap');
   const ivaLabel = document.getElementById('posPagoIvaLabel');
   const discountWrap = document.getElementById('posPagoDescuentoWrap');
   if (discountWrap) discountWrap.style.display = pagoState.descuentosUsd > 0 ? '' : 'none';
   if (ivaWrap) ivaWrap.style.display = ivaCalc.activo ? '' : 'none';
-  if (ivaLabel) ivaLabel.textContent = ivaCalc.activo ? 'I.V.A.' : 'IVA';
+  if (ivaLabel) ivaLabel.textContent = ivaCalc.activo
+    ? (cajaReturnDraft ? 'IVA de productos nuevos' : 'I.V.A.')
+    : 'IVA';
 
   renderPagoMethods();
   renderPagoLines();
@@ -1875,7 +2049,9 @@ async function confirmarPagoYRegistrar() {
     alert('Aún falta por pagar');
     return;
   }
-  if (!pagoState.lineas.length) {
+  const noDifferenceCorrection = pagoState.returnCorrection &&
+    pagoState.totalUsd < 0.01;
+  if (!pagoState.lineas.length && !noDifferenceCorrection) {
     alert('Agrega al menos una forma de pago');
     return;
   }
@@ -1911,7 +2087,31 @@ async function confirmarPagoYRegistrar() {
       ? window._posTerminal.id_caja
       : (localStorage.getItem('pos_id_caja') || null);
     const { storageKey, requestId } = obtenerClaveIntentoVenta(id_caja);
-    const requestBody = {
+    const requestBody = cajaReturnDraft
+      ? {
+          id_detalle: cajaReturnDraft.id_detalle,
+          cantidad: cajaReturnDraft.cantidad,
+          tipo_operacion: cajaCart.length ? 'CAMBIO' : 'DEVOLUCION',
+          items_cambio: cajaCart.map((it) => ({
+            id_producto: it.id_producto,
+            id_talla: it.id_talla,
+            ...(it.monto_bs_cambio != null && isPesoVolumenUnidad(it.unidad_medida)
+              ? { monto_bs: it.monto_bs_cambio }
+              : it.monto_bs_venta != null && isPesoVolumenUnidad(it.unidad_medida)
+                ? { monto_bs: it.monto_bs_venta }
+              : { cantidad: it.cantidad })
+          })),
+          tasa_dolar: tasa,
+          liquidacion: {
+            pagos: pagos.map((payment) => ({
+              forma_pago: payment.forma_pago,
+              moneda: payment.moneda,
+              monto_usd: payment.monto_usd,
+              monto_bs: payment.monto_bs
+            }))
+          }
+        }
+      : {
       id_caja: id_caja ? Number(id_caja) : null,
       items: cajaCart.map((it) => ({
         id_producto: it.id_producto,
@@ -1932,7 +2132,7 @@ async function confirmarPagoYRegistrar() {
       tasa,
       pagos
     };
-    const res = await posFetch('/api/caja/venta', {
+    const res = await posFetch(cajaReturnDraft ? '/api/devoluciones' : '/api/caja/venta', {
       credentials: 'include',
       method: 'POST',
       headers: {
@@ -1948,7 +2148,7 @@ async function confirmarPagoYRegistrar() {
         if (confirmBtn) confirmBtn.disabled = false;
         return;
       }
-      alert('Error al procesar venta: ' + (err.message || JSON.stringify(err)));
+      alert('Error al procesar la operación: ' + (err.message || err.error || JSON.stringify(err)));
       if (confirmBtn) confirmBtn.disabled = false;
       return;
     }
@@ -1959,12 +2159,58 @@ async function confirmarPagoYRegistrar() {
         if (confirmBtn) confirmBtn.disabled = false;
         return;
       }
-      alert('Error procesando venta: ' + (data.message || ''));
+      alert('Error procesando la operación: ' + (data.message || data.error || ''));
       if (confirmBtn) confirmBtn.disabled = false;
       return;
     }
     if (!limpiarClaveIntentoVenta(storageKey, requestId)) {
-      showNotification('Venta registrada. No se pudo limpiar la clave de reintento; si vuelves a cobrar, verifica primero el historial.', 'error', 6500);
+      showNotification(
+        `${cajaReturnDraft ? 'Operación' : 'Venta'} registrada. No se pudo limpiar la clave de reintento; verifica el historial antes de reintentar.`,
+        'error',
+        6500
+      );
+    }
+
+    if (cajaReturnDraft) {
+      cerrarPagoModal();
+      cajaCart = [];
+      cajaReturnDraft = null;
+      selectedCartIdx = null;
+      renderCart();
+      if (Array.isArray(data.stock_updates) && data.stock_updates.length) applyStockUpdates(data.stock_updates);
+      if (typeof loadProductosForCaja === 'function') loadProductosForCaja({ force: true }).catch(() => {});
+      if (typeof window.cargarProductos === 'function') window.cargarProductos();
+      const form = document.getElementById('form-venta-caja');
+      if (form) form.reset();
+      setTicketCliente({});
+      const operationLabel = data.tipo_operacion === 'CAMBIO' ? 'Cambio' : 'Devolución';
+      showNotification(
+        `${operationLabel} registrada. Factura corregida #${data.id_venta_corregida}.` +
+          (data.monto_por_cobrar > 0
+            ? ` Se cobró $${fmtVe(data.monto_por_cobrar)}.`
+            : data.monto_reembolsado > 0
+              ? ` Se reembolsó $${fmtVe(data.monto_reembolsado)}.`
+              : ' Sin diferencia por cobrar o devolver.'),
+        'ok',
+        5000
+      );
+      if (imprimirFactura && data.factura && window.MaxImpresora &&
+          typeof window.MaxImpresora.imprimirFacturaVenta === 'function') {
+        try {
+          const printResult = await window.MaxImpresora.imprimirFacturaVenta(data.factura);
+          if (!printResult || !printResult.ok) {
+            showNotification(`Operación registrada, pero no se pudo imprimir la factura #${data.id_venta_corregida}.`, 'error', 5000);
+          }
+        } catch (printError) {
+          console.warn('Impresión de factura corregida:', printError);
+          showNotification(`Operación registrada, pero no se pudo imprimir la factura #${data.id_venta_corregida}.`, 'error', 5000);
+        }
+      }
+      const search = document.getElementById('devolucionNumeroVenta');
+      if (search) search.value = String(data.id_venta_corregida);
+      const results = document.getElementById('ventasClienteDevolucion');
+      if (results) results.innerHTML = '';
+      return;
     }
 
     const totalUsd = Number(data.total != null ? data.total : pagoState.totalUsd) || 0;
@@ -2059,6 +2305,8 @@ async function onPagarVenta() {
 if (typeof window !== 'undefined') window._caja = {
   cajaCart,
   renderCart,
+  startReturnCorrection,
+  clearReturnDraft,
   aplicarMejorPromocion,
   // utilidades para pruebas y debugging: exponer el estado mínimo de la tasa y el aplicador
   getTasaState: () => ({ ...tasaState }),
@@ -2178,8 +2426,10 @@ function initPosValeryUI() {
 
   const vaciar = document.getElementById('btnVaciarCarrito');
   if (vaciar) vaciar.addEventListener('click', async () => {
-    if (cajaCart.length && (await maxConfirm('¿Vaciar el ticket?', { title: 'Vaciar ticket', okText: 'Vaciar' }))) {
+    if ((cajaCart.length || cajaReturnDraft) &&
+        (await maxConfirm('¿Vaciar el ticket y cancelar la devolución pendiente?', { title: 'Vaciar ticket', okText: 'Vaciar' }))) {
       cajaCart = [];
+      cajaReturnDraft = null;
       selectedCartIdx = null;
       renderCart();
     }
@@ -3076,20 +3326,33 @@ function syncPosTicketUI(totalUsd, descUsd, totalBs, descBs) {
   const footIva = document.getElementById('posFootIva');
 
   const netoUsd = Number(totalUsd || 0);
-  const ivaCalc = calcConIva(netoUsd);
+  const ivaCalc = calcConIva(
+    netoUsd,
+    cajaReturnDraft ? Number(cajaReturnDraft.iva_porcentaje || 0) : null
+  );
   const tasa = Number(tasaState.price || 0);
-  const totalConIvaUsd = ivaCalc.total;
+  const returnCreditUsd = cajaReturnDraft ? Number(cajaReturnDraft.monto_usd || 0) : 0;
+  const cartMoney = cajaReturnDraft
+    ? computeCartMoneyTotals(cajaCart, tasa, Number(cajaReturnDraft.iva_porcentaje || 0))
+    : null;
+  const netTotalUsd = cajaReturnDraft
+    ? roundMoney(cartMoney.totalUsd - returnCreditUsd)
+    : ivaCalc.total;
+  const totalConIvaUsd = Math.abs(netTotalUsd);
   const ivaBsHead = tasa > 0 ? roundBsPos(ivaCalc.iva * tasa) : 0;
-  const totalConIvaBs = CAJA_MAYOR_MODE
+  const totalConIvaBs = cajaReturnDraft
+    ? Math.abs(roundMoney(netTotalUsd * tasa))
+    : CAJA_MAYOR_MODE
     ? roundBsPos(Number(totalBs || 0) + roundBsPos(Number(totalBs || 0) * (ivaCalc.pct / 100)))
     : roundBsEntero(Number(totalBs || 0) + ivaBsHead);
 
-  if (headUsd) headUsd.textContent = roundUpMoney(totalConIvaUsd).toFixed(2);
-  if (headBs) headBs.textContent = fmtBs(totalConIvaBs);
+  const negativeBalance = cajaReturnDraft && netTotalUsd < -0.009;
+  if (headUsd) headUsd.textContent = `${negativeBalance ? '−' : ''}${roundUpMoney(totalConIvaUsd).toFixed(2)}`;
+  if (headBs) headBs.textContent = `${negativeBalance ? '−' : ''}${fmtBs(totalConIvaBs)}`;
   const usdChip = headUsd && headUsd.closest('.pos-total-chip');
   if (usdChip) usdChip.style.display = CAJA_MAYOR_MODE ? 'none' : '';
-  if (itemsEl) itemsEl.textContent = String(cajaCart.reduce((s, it) => s + (Number(it.cantidad) || 0), 0));
-  if (linesEl) linesEl.textContent = String(cajaCart.length);
+  if (itemsEl) itemsEl.textContent = String(cajaCart.reduce((s, it) => s + (Number(it.cantidad) || 0), 0) + (cajaReturnDraft ? Number(cajaReturnDraft.cantidad || 0) : 0));
+  if (linesEl) linesEl.textContent = String(cajaCart.length + (cajaReturnDraft ? 1 : 0));
 
   if (ivaFoot) {
     if (ivaCalc.activo && netoUsd > 0) {
@@ -3102,11 +3365,19 @@ function syncPosTicketUI(totalUsd, descUsd, totalBs, descBs) {
   }
 
   if (!body) return;
-  if (!cajaCart.length) {
+  if (!cajaCart.length && !cajaReturnDraft) {
     body.innerHTML = '<tr class="empty-row"><td colspan="4">Carrito vacío. Toca un producto a la derecha.</td></tr>';
     return;
   }
-  body.innerHTML = cajaCart.map((it, idx) => {
+  const returnRow = cajaReturnDraft
+    ? `<tr class="pos-line-row" style="background:#fff7f7;">
+        <td class="pos-line-cant">−${fmtQty(cajaReturnDraft.cantidad)}</td>
+        <td><div class="line-desc" style="color:#b91c1c;">Devolución · ${cajaReturnDraft.nombre || 'Producto'}</div><div class="line-sub">Crédito al cliente</div></td>
+        <td><strong style="color:#b91c1c;">−$${returnCreditUsd.toFixed(2)}</strong><div class="line-sub">−Bs ${fmtBs(roundMoney(returnCreditUsd * tasa))}</div></td>
+        <td><button type="button" class="pos-rm-btn" onclick="window._caja && window._caja.clearReturnDraft()">×</button></td>
+      </tr>`
+    : '';
+  body.innerHTML = returnRow + cajaCart.map((it, idx) => {
     const calc = aplicarMejorPromocion(it);
     const descuento = Number(calc.descuento || 0);
     const lt = lineTotalsItem(it, descuento);
@@ -3424,12 +3695,13 @@ function calcCartTotalsSnap() {
 }
 
 async function limpiarTicketCompleto(askConfirm) {
-  if (!cajaCart.length && !(document.getElementById('ventaClienteCedula') || {}).value) {
+  if (!cajaCart.length && !cajaReturnDraft && !(document.getElementById('ventaClienteCedula') || {}).value) {
     showNotification('Ticket ya vacío', 'info', 1500);
     return;
   }
   if (askConfirm !== false && !(await maxConfirm('¿Limpiar todo el ticket (productos y cliente)?', { title: 'Limpiar ticket', okText: 'Limpiar' }))) return;
   cajaCart = [];
+  cajaReturnDraft = null;
   selectedCartIdx = null;
   setTicketCliente({});
   const search = document.getElementById('posSearch');
@@ -3441,6 +3713,10 @@ async function limpiarTicketCompleto(askConfirm) {
 }
 
 function guardarPedidoPendiente() {
+  if (cajaReturnDraft) {
+    alert('Una devolución no se puede guardar como pedido pendiente. Completa o cancela la operación.');
+    return;
+  }
   if (!cajaCart.length) {
     alert('No hay productos en el ticket para guardar.');
     return;
@@ -3509,8 +3785,10 @@ async function recuperarPendiente(id) {
   const list = loadPendientes();
   const pedido = list.find((p) => p.id === id);
   if (!pedido) return;
-  if (cajaCart.length && !(await maxConfirm('Hay productos en el ticket. ¿Reemplazarlos con este pendiente?', { title: 'Recuperar pendiente', okText: 'Reemplazar' }))) return;
+  if ((cajaCart.length || cajaReturnDraft) &&
+      !(await maxConfirm('Hay una operación en el ticket. ¿Reemplazarla con este pendiente?', { title: 'Recuperar pendiente', okText: 'Reemplazar' }))) return;
   cajaCart = JSON.parse(JSON.stringify(pedido.items || []));
+  cajaReturnDraft = null;
   selectedCartIdx = null;
   setTicketCliente(pedido.cliente || {});
   savePendientes(list.filter((p) => p.id !== id));

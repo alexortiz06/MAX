@@ -15,7 +15,6 @@
   ];
   const productosCambioPorDetalle = new Map();
   const articulosCambioPorDetalle = new Map();
-  let pendingCorrection = null;
   let searchTimer = null;
 
   function devFetch(path, opts) {
@@ -61,14 +60,6 @@
     if (normalized === 'KILO' || normalized === 'KG') return 'kg';
     if (normalized === 'LITRO' || normalized === 'L') return 'L';
     return 'unidad';
-  }
-
-  function createRequestId() {
-    if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
-    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (character) => {
-      const random = Math.floor(Math.random() * 16);
-      return (character === 'x' ? random : (random & 0x3) | 0x8).toString(16);
-    });
   }
 
   function calcRefundAmount(precioBase, ivaPct, devuelta, cantidad) {
@@ -208,25 +199,6 @@
       });
     }
 
-    const settlementModal = document.getElementById('devSettlementModal');
-    const settlementConfirm = document.getElementById('devSettlementConfirm');
-    const settlementCancel = document.getElementById('devSettlementCancel');
-    const settlementClose = document.getElementById('devSettlementClose');
-    if (settlementConfirm && !settlementConfirm._devBound) {
-      settlementConfirm._devBound = true;
-      settlementConfirm.addEventListener('click', confirmarCorreccion);
-    }
-    [settlementCancel, settlementClose].forEach((button) => {
-      if (!button || button._devBound) return;
-      button._devBound = true;
-      button.addEventListener('click', cerrarLiquidacion);
-    });
-    if (settlementModal && !settlementModal._devBound) {
-      settlementModal._devBound = true;
-      settlementModal.addEventListener('click', (event) => {
-        if (event.target === settlementModal) cerrarLiquidacion();
-      });
-    }
   }
 
   async function handleDevolucionesBarcode(rawCode) {
@@ -378,7 +350,7 @@
                     <span>${correctionFlowEnabled ? 'Valor a devolver' : 'Reembolso'}</span>
                     <strong class="dev-refund">${can ? refund : '—'}</strong>
                   </div>
-                  <input class="dev-qty" id="devQty-${det.id_detalle}" type="number" min="${step}" max="${disponible || 1}" step="${step}" value="${qtyVal}" data-base="${precioBase}" data-iva="${ivaPct}" data-returned="${devuelta}" ${can ? '' : 'disabled'}>
+                  <input class="dev-qty" id="devQty-${det.id_detalle}" type="number" min="${step}" max="${disponible || 1}" step="${step}" value="${qtyVal}" data-base="${precioBase}" data-iva="${ivaPct}" data-returned="${devuelta}" data-unit="${escapeHtml(unidad)}" ${can ? '' : 'disabled'}>
                   ${operationControls}
                 </div>
               </div>`;
@@ -652,135 +624,27 @@
         Number(input.dataset.returned || 0),
         cantidad
       );
-      const replacementBase = roundMoney(itemsCambio.reduce(
-        (sum, item) => sum + item.precio_unitario * item.cantidad,
-        0
-      ));
-      const replacementIva = roundMoney(replacementBase * Number(input.dataset.iva || 0) / 100);
-      const replacementTotal = roundMoney(replacementBase + replacementIva);
-      const difference = roundMoney((tipo === 'CAMBIO' ? replacementTotal : 0) - returnedAmount);
-      if (![returnedAmount, replacementBase, replacementTotal, difference].every(Number.isFinite)) {
-        throw new Error('No se pudo calcular un saldo válido para el cambio. Revisa los productos y cantidades.');
-      }
-      pendingCorrection = {
+      const returnLine = line.querySelector('.dev-line-name');
+      const returnUnit = input.dataset.unit || 'UNIDAD';
+      const prepared = {
         id_detalle: Number(idDetalle),
         cantidad,
         tipo_operacion: tipo,
-        items_cambio: tipo === 'CAMBIO' ? itemsCambio.map((item) => ({
-          id_producto: item.id_producto,
-          id_talla: item.id_talla,
-          ...(item.monto_bs != null ? { monto_bs: item.monto_bs } : { cantidad: item.cantidad })
-        })) : [],
+        monto_usd: returnedAmount,
+        iva_porcentaje: Number(input.dataset.iva || 0),
         tasa_dolar: tasa,
-        diferencia: difference,
-        requestId: createRequestId()
+        nombre: returnLine ? returnLine.textContent.trim() : 'Producto devuelto',
+        unidad: unitLabel(returnUnit),
+        items_cambio: tipo === 'CAMBIO' ? itemsCambio : []
       };
-      abrirLiquidacion(pendingCorrection);
+      if (!window._caja || typeof window._caja.startReturnCorrection !== 'function' ||
+          !window._caja.startReturnCorrection(prepared)) {
+        setMsg('devolucionMsg', 'No se pudo pasar la operación al carrito de caja.', 'err');
+      } else {
+        articulosCambioPorDetalle.clear();
+      }
     } catch (error) {
       setMsg('devolucionMsg', error.message || 'No se pudo calcular la liquidación.', 'err');
-    }
-  }
-
-  function abrirLiquidacion(operation) {
-    const modal = document.getElementById('devSettlementModal');
-    if (!modal) return;
-    const due = operation.diferencia > 0.009;
-    const refund = operation.diferencia < -0.009;
-    const title = document.getElementById('devSettlementTitle');
-    const description = document.getElementById('devSettlementDescription');
-    const amountLabel = document.getElementById('devSettlementAmountLabel');
-    const amountUsd = document.getElementById('devSettlementAmountUsd');
-    const amountBs = document.getElementById('devSettlementAmountBs');
-    const methodLabel = document.getElementById('devSettlementMethodLabel');
-    const methodSelect = document.getElementById('devSettlementMethod');
-    const methodWrap = document.getElementById('devSettlementMethodWrap');
-    if (title) title.textContent = due ? 'Cobrar diferencia del cambio' : refund ? 'Confirmar reembolso' : 'Confirmar cambio sin diferencia';
-    if (description) description.textContent = due
-      ? 'El cliente debe pagar la diferencia antes de emitir la factura corregida.'
-      : refund
-        ? 'Confirma la forma en que se devolverá la diferencia al cliente.'
-        : 'El valor del producto devuelto coincide con el de los productos nuevos.';
-    if (amountLabel) amountLabel.textContent = due ? 'A cobrar' : refund ? 'A reembolsar' : 'Diferencia';
-    if (amountUsd) amountUsd.textContent = fmtMoney(Math.abs(operation.diferencia));
-    if (amountBs) amountBs.textContent = fmtBs(Math.abs(operation.diferencia) * operation.tasa_dolar);
-    if (methodLabel) methodLabel.textContent = due ? 'Forma de pago del cliente' : 'Forma de reembolso';
-    if (methodWrap) methodWrap.style.display = due || refund ? '' : 'none';
-    if (methodSelect) {
-      methodSelect.innerHTML = '<option value="" selected disabled>Selecciona una forma</option>' +
-        FORMAS_REEMBOLSO.map((forma) => `<option value="${escapeHtml(forma)}">${escapeHtml(forma)}</option>`).join('');
-    }
-    setMsg('devSettlementMsg', '');
-    modal.style.display = 'flex';
-  }
-
-  function cerrarLiquidacion() {
-    const modal = document.getElementById('devSettlementModal');
-    if (modal) modal.style.display = 'none';
-  }
-
-  async function confirmarCorreccion() {
-    if (!pendingCorrection) return;
-    const method = document.getElementById('devSettlementMethod')?.value || '';
-    const difference = pendingCorrection.diferencia;
-    if (Math.abs(difference) > 0.009 && !FORMAS_REEMBOLSO.includes(method)) {
-      setMsg('devSettlementMsg', 'Selecciona la forma de pago o reembolso.', 'err');
-      return;
-    }
-    const confirmButton = document.getElementById('devSettlementConfirm');
-    if (confirmButton) confirmButton.disabled = true;
-    setMsg('devSettlementMsg', 'Registrando la corrección de forma segura…');
-    try {
-      const body = {
-        id_detalle: pendingCorrection.id_detalle,
-        cantidad: pendingCorrection.cantidad,
-        tipo_operacion: pendingCorrection.tipo_operacion,
-        items_cambio: pendingCorrection.items_cambio,
-        tasa_dolar: pendingCorrection.tasa_dolar,
-        liquidacion: Math.abs(difference) > 0.009
-          ? {
-              forma_pago: method,
-              moneda: /efectivo\s*\$/i.test(method) ? 'usd' : 'bs'
-            }
-          : null
-      };
-      const res = await devFetch('/api/devoluciones', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Idempotency-Key': pendingCorrection.requestId
-        },
-        body: JSON.stringify(body)
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo registrar la factura corregida.');
-
-      cerrarLiquidacion();
-      pendingCorrection = null;
-      articulosCambioPorDetalle.clear();
-      const message = data.monto_por_cobrar > 0
-        ? `Cambio registrado. Se cobraron ${fmtMoney(data.monto_por_cobrar)} (${Number(data.monto_por_cobrar_bs || 0).toLocaleString('es-VE')} Bs). Factura corregida #${data.id_venta_corregida}.`
-        : data.monto_reembolsado > 0
-          ? `Devolución registrada. Reembolso de ${fmtMoney(data.monto_reembolsado)} (${Number(data.monto_reembolsado_bs || 0).toLocaleString('es-VE')} Bs). Factura corregida #${data.id_venta_corregida}.`
-          : `Operación registrada sin diferencia. Factura corregida #${data.id_venta_corregida}.`;
-      setMsg('devolucionMsg', message, 'ok');
-      if (Array.isArray(data.stock_updates) && typeof applyStockUpdates === 'function') {
-        applyStockUpdates(data.stock_updates);
-      }
-      if (typeof loadProductosForCaja === 'function') loadProductosForCaja({ force: true }).catch(() => {});
-      if (typeof window.cargarProductos === 'function') window.cargarProductos();
-      if (window.MaxImpresora && typeof window.MaxImpresora.imprimirFacturaVenta === 'function') {
-        const printResult = await window.MaxImpresora.imprimirFacturaVenta(data.factura);
-        if (!printResult || !printResult.ok) {
-          setMsg('devolucionMsg', `${message} No se pudo imprimir; puedes reimprimir la factura #${data.id_venta_corregida}.`, 'ok');
-        }
-      }
-      const search = document.getElementById('devolucionNumeroVenta');
-      if (search) search.value = String(data.id_venta_corregida);
-      await buscarVentasCliente();
-    } catch (error) {
-      setMsg('devSettlementMsg', error.message || 'Error de conexión al registrar la corrección.', 'err');
-    } finally {
-      if (confirmButton) confirmButton.disabled = false;
     }
   }
 

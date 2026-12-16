@@ -2440,6 +2440,7 @@ async function procesarDevolucionCorregida(req, res) {
   const settlement = body.liquidacion && typeof body.liquidacion === 'object' ? body.liquidacion : {};
   const formaAjuste = String(settlement.forma_pago || '').trim();
   const monedaAjuste = String(settlement.moneda || '').toLowerCase();
+  const adjustmentPaymentsInput = Array.isArray(settlement.pagos) ? settlement.pagos : null;
   const tasa = Number(body.tasa_dolar);
   const requestId = String(req.get('Idempotency-Key') || '').trim();
   const requestHash = crypto.createHash('sha256').update(stableSerialize(body)).digest('hex');
@@ -2670,16 +2671,68 @@ async function procesarDevolucionCorregida(req, res) {
     const totalAnterior = roundMoney(sale.total_venta);
     const diferencia = roundMoney(totalCorregido - totalAnterior);
     const needsSettlement = Math.abs(diferencia) >= 0.01;
-    const methodIsUsd = /efectivo\s*\$|\busd\b|d[oó]lares?/i.test(formaAjuste);
-    if (needsSettlement && (
-      !formaAjuste || formaAjuste.length > 80 ||
-      !['usd', 'bs'].includes(monedaAjuste) ||
-      (methodIsUsd && monedaAjuste !== 'usd') ||
-      (!methodIsUsd && monedaAjuste !== 'bs')
-    )) {
-      throw errorVenta(diferencia > 0
-        ? 'Indica la forma y moneda para cobrar la diferencia al cliente.'
-        : 'Indica la forma y moneda en que se devolverá la diferencia al cliente.');
+    const adjustmentPayments = [];
+    if (needsSettlement && adjustmentPaymentsInput) {
+      if (!adjustmentPaymentsInput.length || adjustmentPaymentsInput.length > 7) {
+        throw errorVenta('Agrega las formas de pago o reembolso necesarias para cubrir la diferencia.');
+      }
+      const expectedSign = diferencia > 0 ? 1 : -1;
+      for (const payment of adjustmentPaymentsInput) {
+        const forma = String(payment && payment.forma_pago || '').trim();
+        const moneda = String(payment && payment.moneda || '').toLowerCase();
+        const methodIsUsd = /efectivo\s*\$|\busd\b|d[oó]lares?/i.test(forma);
+        const rawUsd = Number(payment && payment.monto_usd);
+        const rawBs = Number(payment && payment.monto_bs);
+        let montoUsd = Number.isFinite(rawUsd) ? rawUsd : 0;
+        let montoBs = Number.isFinite(rawBs) ? rawBs : 0;
+        if (!forma || forma.length > 80 || !['usd', 'bs'].includes(moneda) ||
+            (methodIsUsd && moneda !== 'usd') || (!methodIsUsd && moneda !== 'bs')) {
+          throw errorVenta('Una forma de pago o reembolso tiene datos inválidos.');
+        }
+        if (moneda === 'usd') {
+          if (!(montoUsd * expectedSign > 0)) throw errorVenta(`El monto de ${forma} debe coincidir con el saldo pendiente.`);
+          montoUsd = expectedSign * Math.abs(montoUsd);
+          const expectedBs = roundMoney(Math.abs(montoUsd) * tasa);
+          if (montoBs && Math.abs(Math.abs(montoBs) - expectedBs) > 1.01) {
+            throw errorVenta(`Los montos en dólares y bolívares no coinciden para ${forma}.`);
+          }
+          montoBs = expectedSign * expectedBs;
+        } else {
+          if (!(montoBs * expectedSign > 0)) throw errorVenta(`El monto de ${forma} debe coincidir con el saldo pendiente.`);
+          montoBs = expectedSign * Math.abs(montoBs);
+          const expectedUsd = Math.abs(montoBs) / tasa;
+          if (montoUsd && Math.abs(Math.abs(montoUsd) - expectedUsd) > 0.02) {
+            throw errorVenta(`Los montos en dólares y bolívares no coinciden para ${forma}.`);
+          }
+          montoUsd = expectedSign * Number(expectedUsd.toFixed(4));
+        }
+        adjustmentPayments.push({
+          forma_pago: forma,
+          monto_usd: Number(montoUsd.toFixed(4)),
+          monto_bs: Number(montoBs.toFixed(4)),
+          tasa
+        });
+      }
+      const adjustmentTotal = roundMoney(adjustmentPayments.reduce((sum, payment) => sum + payment.monto_usd, 0));
+      if (Math.abs(adjustmentTotal - diferencia) > 0.02) {
+        throw errorVenta('El desglose de pagos no coincide con la diferencia de la devolución o cambio.');
+      }
+    } else if (needsSettlement) {
+      const methodIsUsd = /efectivo\s*\$|\busd\b|d[oó]lares?/i.test(formaAjuste);
+      if (!formaAjuste || formaAjuste.length > 80 || !['usd', 'bs'].includes(monedaAjuste) ||
+          (methodIsUsd && monedaAjuste !== 'usd') || (!methodIsUsd && monedaAjuste !== 'bs')) {
+        throw errorVenta(diferencia > 0
+          ? 'Indica la forma y moneda para cobrar la diferencia al cliente.'
+          : 'Indica la forma y moneda en que se devolverá la diferencia al cliente.');
+      }
+      adjustmentPayments.push({
+        forma_pago: formaAjuste,
+        monto_usd: diferencia,
+        monto_bs: roundMoney(Math.abs(diferencia) * tasa) * (diferencia > 0 ? 1 : -1),
+        tasa
+      });
+    } else if (adjustmentPaymentsInput && adjustmentPaymentsInput.length) {
+      throw errorVenta('No debe haber pagos cuando el cambio no tiene diferencia.');
     }
 
     const [[legacyRefundRow]] = await conn.query(
@@ -2715,19 +2768,8 @@ async function procesarDevolucionCorregida(req, res) {
       throw errorVenta('Los pagos registrados no cuadran con la factura y sus devoluciones anteriores. No se aplicó ningún cambio; requiere conciliación.', 409);
     }
 
-    const ajusteUsd = needsSettlement ? diferencia : 0;
-    const ajusteBs = needsSettlement
-      ? roundMoney(Math.abs(diferencia) * tasa) * (diferencia > 0 ? 1 : -1)
-      : 0;
     const nextPayments = payments.map((payment) => ({ ...payment }));
-    if (needsSettlement) {
-      nextPayments.push({
-        forma_pago: formaAjuste,
-        monto_usd: ajusteUsd,
-        monto_bs: ajusteBs,
-        tasa
-      });
-    }
+    nextPayments.push(...adjustmentPayments);
     const nextPaymentUsd = roundMoney(nextPayments.reduce((sum, payment) => sum + payment.monto_usd, 0));
     if (Math.abs(nextPaymentUsd - legacyRefundUsd - totalCorregido) > 0.02) {
       throw errorVenta('No se pudo conciliar el saldo de la factura corregida. No se aplicó ningún cambio.', 409);
@@ -2794,7 +2836,9 @@ async function procesarDevolucionCorregida(req, res) {
     }
 
     const amountRefunded = diferencia < -0.009 ? roundMoney(-diferencia) : 0;
-    const refundMethod = amountRefunded > 0 ? formaAjuste : null;
+    const refundMethod = amountRefunded > 0
+      ? [...new Set(adjustmentPayments.map((payment) => payment.forma_pago))].join(' + ').slice(0, 80)
+      : null;
     const [returnResult] = await conn.query(
       `INSERT INTO devoluciones
        (id_detalle, fecha_hora, cantidad, monto_reembolsado, tasa_dolar, forma_reembolso)
@@ -2846,7 +2890,7 @@ async function procesarDevolucionCorregida(req, res) {
         monto_usd: payment.monto_usd,
         monto_bs: payment.monto_bs,
         tasa: payment.tasa,
-        moneda: /efectivo\\s*\\$/i.test(payment.forma_pago) ? 'usd' : 'bs'
+        moneda: /efectivo\s*\$|\busd\b|d[oó]lares?/i.test(payment.forma_pago) ? 'usd' : 'bs'
       })),
       tasa,
       items: correctedLines.map((line) => ({
@@ -2882,7 +2926,9 @@ async function procesarDevolucionCorregida(req, res) {
       monto_reembolsado_bs: roundMoney(amountRefunded * tasa),
       monto_por_cobrar: diferencia > 0.009 ? diferencia : 0,
       monto_por_cobrar_bs: diferencia > 0.009 ? roundMoney(diferencia * tasa) : 0,
-      forma_ajuste: formaAjuste || null,
+      forma_ajuste: adjustmentPayments.length
+        ? [...new Set(adjustmentPayments.map((payment) => payment.forma_pago))].join(' + ').slice(0, 80)
+        : formaAjuste || null,
       factura: invoice
     };
     await conn.query(
