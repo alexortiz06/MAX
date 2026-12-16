@@ -40,6 +40,11 @@ function roundMoney(n) {
   if (!Number.isFinite(x) || x <= 0) return 0;
   return Math.round(x * 100) / 100;
 }
+function roundSignedMoney(n) {
+  const x = Number(n);
+  if (!Number.isFinite(x)) return 0;
+  return Math.sign(x) * Math.round(Math.abs(x) * 100) / 100;
+}
 function roundUpMoney(n) {
   return roundMoney(n);
 }
@@ -368,11 +373,11 @@ function recalcCartFromTasa() {
       cajaReturnDraft ? Number(cajaReturnDraft.iva_porcentaje || 0) : null
     );
     const netUsd = cajaReturnDraft
-      ? roundMoney(money.totalUsd - Number(cajaReturnDraft.monto_usd || 0))
+      ? roundSignedMoney(money.totalUsd - Number(cajaReturnDraft.monto_usd || 0))
       : money.totalUsd;
     pagoState.tasa = tasa;
     pagoState.totalUsd = cajaReturnDraft ? Math.abs(netUsd) : money.totalUsd;
-    pagoState.totalBs = cajaReturnDraft ? Math.abs(roundMoney(netUsd * tasa)) : money.totalBs;
+    pagoState.totalBs = cajaReturnDraft ? Math.abs(roundSignedMoney(netUsd * tasa)) : money.totalBs;
     pagoState.settlementSign = netUsd < -0.009 ? -1 : 1;
     pagoState.subtotalUsd = money.subtotalUsd;
     pagoState.descuentosUsd = money.descuentosUsd;
@@ -793,10 +798,12 @@ function applyTasaApiResponse(json) {
 
 /** @returns {Promise<boolean>} true si obtuvo tasa válida del servidor */
 async function refreshTasaFromServer(force = false) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
   try {
     // Si hay bloqueo manual vigente, no forzar overwrite del BCV
     const url = (force && !tasaState.locked) ? '/api/tasa-bcv?refresh=1' : '/api/tasa-bcv';
-    const res = await fetch(url, { credentials: 'include' });
+    const res = await fetch(url, { credentials: 'include', signal: controller.signal });
     const j = await res.json().catch(() => null);
     if (!j) return false;
     if (j.ok === false && !j.tasa) return false;
@@ -807,13 +814,13 @@ async function refreshTasaFromServer(force = false) {
   } catch (e) {
     console.warn('refreshTasaFromServer:', e);
     return false;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
 async function getTasa() {
-  const now = Date.now();
-  // Si hay tasa reciente, usarla; de fondo intenta refrescar si toca
-  if (tasaState.price && (now - tasaLastFetchTs) < TASA_REFRESH_MS) {
+  if (tasaState.price) {
     updateTasaUI();
     return tasaState.price;
   }
@@ -1464,8 +1471,8 @@ function renderCart() {
     null,
     cajaReturnDraft ? Number(cajaReturnDraft.iva_porcentaje || 0) : null
   );
-  const netUsd = cajaReturnDraft ? roundMoney(cartMoney.totalUsd - returnCreditUsd) : total;
-  const netBs = cajaReturnDraft ? roundMoney(cartMoney.totalBs - returnCreditBs) : total_bs;
+  const netUsd = cajaReturnDraft ? roundSignedMoney(cartMoney.totalUsd - returnCreditUsd) : total;
+  const netBs = cajaReturnDraft ? roundSignedMoney(cartMoney.totalBs - returnCreditBs) : total_bs;
   const netLabel = cajaReturnDraft
     ? (netUsd < -0.009 ? 'A devolver: ' : 'Saldo a pagar: ')
     : 'Total a pagar: ';
@@ -1996,10 +2003,10 @@ function abrirDesglosePagoInner() {
   const tasa = money.tasa;
   const ivaCalc = money.ivaCalc;
   const returnCreditUsd = cajaReturnDraft ? Number(cajaReturnDraft.monto_usd || 0) : 0;
-  const netUsd = cajaReturnDraft ? roundMoney(money.totalUsd - returnCreditUsd) : money.totalUsd;
+  const netUsd = cajaReturnDraft ? roundSignedMoney(money.totalUsd - returnCreditUsd) : money.totalUsd;
   const totalUsd = cajaReturnDraft ? Math.abs(netUsd) : money.totalUsd;
   const totalBs = cajaReturnDraft
-    ? Math.abs(roundMoney(netUsd * tasa))
+    ? Math.abs(roundSignedMoney(netUsd * tasa))
     : money.totalBs;
   const subtotalUsd = money.subtotalUsd;
   const descuentosUsd = money.descuentosUsd;
@@ -3364,12 +3371,12 @@ function syncPosTicketUI(totalUsd, descUsd, totalBs, descBs) {
     ? computeCartMoneyTotals(cajaCart, tasa, Number(cajaReturnDraft.iva_porcentaje || 0))
     : null;
   const netTotalUsd = cajaReturnDraft
-    ? roundMoney(cartMoney.totalUsd - returnCreditUsd)
+    ? roundSignedMoney(cartMoney.totalUsd - returnCreditUsd)
     : ivaCalc.total;
   const totalConIvaUsd = Math.abs(netTotalUsd);
   const ivaBsHead = tasa > 0 ? roundBsPos(ivaCalc.iva * tasa) : 0;
   const totalConIvaBs = cajaReturnDraft
-    ? Math.abs(roundMoney(netTotalUsd * tasa))
+    ? Math.abs(roundSignedMoney(netTotalUsd * tasa))
     : CAJA_MAYOR_MODE
     ? roundBsPos(Number(totalBs || 0) + roundBsPos(Number(totalBs || 0) * (ivaCalc.pct / 100)))
     : roundBsEntero(Number(totalBs || 0) + ivaBsHead);
