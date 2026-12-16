@@ -57,6 +57,14 @@ function roundBsPos(n) {
 function fmtBs(n) {
   return roundBsPos(n).toLocaleString('es-VE', { maximumFractionDigits: 0 });
 }
+function escapeHtmlCaja(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 function precioPublicoUsd(baseUsd) {
   const base = Number(baseUsd) || 0;
   return ivaState.activo ? calcConIva(base).total : roundMoney(base);
@@ -1354,6 +1362,18 @@ function renderCart() {
   let total_bs = 0; let totalDescuentos_bs = 0;
   const returnCreditUsd = cajaReturnDraft ? Number(cajaReturnDraft.monto_usd || 0) : 0;
   const returnCreditBs = tasaState.price > 0 ? roundMoney(returnCreditUsd * Number(tasaState.price)) : 0;
+  if (cajaReturnDraft) {
+    html += (cajaReturnDraft.invoiceItems || []).map((item) => `
+      <div class="item" style="border-left:4px solid #94a3b8;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong>${escapeHtmlCaja(item.nombre)}</strong>
+          <span style="font-size:0.85em;color:#64748b;">Ya incluido en factura #${cajaReturnDraft.id_venta}</span>
+        </div>
+        <div style="font-size:0.9em;color:#64748b;margin-top:6px;">
+          ${formatStockLabel(item.cantidad, item.unidad_medida)} · No se vuelve a cobrar
+        </div>
+      </div>`).join('');
+  }
   cajaCart.forEach((it, idx) => {
     console.log(`\n--- Evaluando item ${idx} ---`);
     const calc = aplicarMejorPromocion(it);
@@ -1428,7 +1448,7 @@ function renderCart() {
   if (cajaReturnDraft) {
     html += `<div class="item" style="border-left:4px solid #dc2626;">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-        <strong style="color:#b91c1c;">Devolución · ${cajaReturnDraft.nombre || 'Producto devuelto'}</strong>
+        <strong style="color:#b91c1c;">Devolución · ${escapeHtmlCaja(cajaReturnDraft.nombre || 'Producto devuelto')}</strong>
         <button class="btn btn-small secondary" onclick="window._caja && window._caja.clearReturnDraft()" style="padding:6px 12px;">Quitar devolución</button>
       </div>
       <div style="display:flex;justify-content:space-between;font-weight:700;color:#b91c1c;">
@@ -1501,7 +1521,16 @@ function startReturnCorrection(draft) {
     tasa_dolar: Number(draft.tasa_dolar || tasaState.price || 0),
     nombre: String(draft.nombre || 'Producto devuelto'),
     unidad: String(draft.unidad || 'unidades'),
-    tipo_operacion: draft.tipo_operacion === 'CAMBIO' ? 'CAMBIO' : 'DEVOLUCION'
+    id_venta: Number(draft.id_venta || 0),
+    invoiceItems: Array.isArray(draft.invoiceItems) ? draft.invoiceItems.map((item) => ({
+      id_detalle: Number(item.id_detalle),
+      id_producto: Number(item.id_producto),
+      id_talla: item.id_talla == null ? null : Number(item.id_talla),
+      cantidad: Number(item.cantidad),
+      precio_unitario: Number(item.precio_unitario || 0),
+      unidad_medida: String(item.unidad_medida || 'UNIDAD'),
+      nombre: String(item.nombre || 'Producto')
+    })) : []
   };
   if (!(cajaReturnDraft.tasa_dolar > 0)) {
     cajaReturnDraft = null;
@@ -1518,28 +1547,13 @@ function startReturnCorrection(draft) {
       delete item.monto_bs_venta;
     }
   });
-  (Array.isArray(draft.items_cambio) ? draft.items_cambio : []).forEach((item) => {
-    const unitPrice = roundMoney(Number(item.precio_unitario || 0));
-    const quantity = Number(item.cantidad || 0);
-    if (!(Number(item.id_producto) > 0) || !(unitPrice > 0) || !(quantity > 0)) return;
-    cajaCart.push({
-      id_producto: Number(item.id_producto),
-      id_talla: item.id_talla == null ? null : Number(item.id_talla),
-      cantidad: quantity,
-      precio_unitario: unitPrice,
-      precio_unitario_bs: roundBsPos(unitPrice * cajaReturnDraft.tasa_dolar),
-      ...(item.monto_bs != null ? { monto_bs_cambio: Number(item.monto_bs) } : {}),
-      nombre: item.nombre || 'Producto',
-      unidad_medida: item.unidad_medida || 'UNIDAD',
-      id_categoria: item.id_categoria || null,
-      idCategoria: item.id_categoria || null,
-      no_aplicar_promocion: true,
-      force_promotion_id: null
-    });
-  });
   if (typeof window.cerrarDevolucionesPanel === 'function') window.cerrarDevolucionesPanel();
   renderCart();
-  showNotification('Devolución preparada en caja. Revisa el saldo y continúa con Pagar.', 'ok', 3500);
+  setTimeout(() => {
+    const search = document.getElementById('posSearch');
+    if (search) search.focus();
+  }, 50);
+  showNotification('Factura cargada en caja. Agrega el producto nuevo desde el catálogo o continúa a Pagar para reembolsar.', 'ok', 4500);
   return true;
 }
 
@@ -3351,8 +3365,14 @@ function syncPosTicketUI(totalUsd, descUsd, totalBs, descBs) {
   if (headBs) headBs.textContent = `${negativeBalance ? '−' : ''}${fmtBs(totalConIvaBs)}`;
   const usdChip = headUsd && headUsd.closest('.pos-total-chip');
   if (usdChip) usdChip.style.display = CAJA_MAYOR_MODE ? 'none' : '';
-  if (itemsEl) itemsEl.textContent = String(cajaCart.reduce((s, it) => s + (Number(it.cantidad) || 0), 0) + (cajaReturnDraft ? Number(cajaReturnDraft.cantidad || 0) : 0));
-  if (linesEl) linesEl.textContent = String(cajaCart.length + (cajaReturnDraft ? 1 : 0));
+  const retainedItems = cajaReturnDraft ? cajaReturnDraft.invoiceItems || [] : [];
+  if (itemsEl) {
+    const retainedQty = retainedItems.reduce((sum, item) => sum + Number(item.cantidad || 0), 0);
+    itemsEl.textContent = String(Math.max(0,
+      retainedQty + cajaCart.reduce((sum, item) => sum + (Number(item.cantidad) || 0), 0)
+    ));
+  }
+  if (linesEl) linesEl.textContent = String(cajaCart.length + retainedItems.length + (cajaReturnDraft ? 1 : 0));
 
   if (ivaFoot) {
     if (ivaCalc.activo && netoUsd > 0) {
@@ -3372,12 +3392,19 @@ function syncPosTicketUI(totalUsd, descUsd, totalBs, descBs) {
   const returnRow = cajaReturnDraft
     ? `<tr class="pos-line-row" style="background:#fff7f7;">
         <td class="pos-line-cant">−${fmtQty(cajaReturnDraft.cantidad)}</td>
-        <td><div class="line-desc" style="color:#b91c1c;">Devolución · ${cajaReturnDraft.nombre || 'Producto'}</div><div class="line-sub">Crédito al cliente</div></td>
+        <td><div class="line-desc" style="color:#b91c1c;">Devolución · ${escapeHtmlCaja(cajaReturnDraft.nombre || 'Producto')}</div><div class="line-sub">Crédito al cliente</div></td>
         <td><strong style="color:#b91c1c;">−$${returnCreditUsd.toFixed(2)}</strong><div class="line-sub">−Bs ${fmtBs(roundMoney(returnCreditUsd * tasa))}</div></td>
         <td><button type="button" class="pos-rm-btn" onclick="window._caja && window._caja.clearReturnDraft()">×</button></td>
       </tr>`
     : '';
-  body.innerHTML = returnRow + cajaCart.map((it, idx) => {
+  const retainedRows = retainedItems.map((item) => `
+    <tr class="pos-line-row" style="background:#f8fafc;">
+      <td class="pos-line-cant">${formatStockQty(item.cantidad, item.unidad_medida)}</td>
+      <td><div class="line-desc">${escapeHtmlCaja(item.nombre)}</div><div class="line-sub">Ya incluido en factura #${cajaReturnDraft.id_venta} · no se vuelve a cobrar</div></td>
+      <td><span class="line-sub">Incluido</span></td>
+      <td></td>
+    </tr>`).join('');
+  body.innerHTML = retainedRows + returnRow + cajaCart.map((it, idx) => {
     const calc = aplicarMejorPromocion(it);
     const descuento = Number(calc.descuento || 0);
     const lt = lineTotalsItem(it, descuento);

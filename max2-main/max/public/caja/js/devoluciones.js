@@ -13,10 +13,6 @@
     'Cashea',
     'Biopago'
   ];
-  const productosCambioPorDetalle = new Map();
-  const articulosCambioPorDetalle = new Map();
-  let searchTimer = null;
-
   function devFetch(path, opts) {
     if (typeof posFetch === 'function') return posFetch(path, opts);
     const base = (localStorage.getItem('serverBaseUrl') || '').replace(/\/$/, '');
@@ -145,17 +141,6 @@
           if (id) procesarDevolucionAnterior(id, max, method ? method.value : '');
         }
       });
-      resultados.addEventListener('click', (e) => {
-        const addButton = e.target.closest('[data-dev-product-add]');
-        if (addButton) {
-          agregarProductoCambio(addButton.closest('.dev-line'));
-          return;
-        }
-        const removeButton = e.target.closest('[data-dev-product-remove]');
-        if (removeButton) {
-          quitarProductoCambio(removeButton.closest('.dev-line'), Number(removeButton.dataset.devProductRemove));
-        }
-      });
       resultados.addEventListener('input', (e) => {
         const input = e.target.closest('.dev-qty[data-iva]');
         if (!input) return;
@@ -166,36 +151,8 @@
         const devuelta = Number(input.getAttribute('data-returned') || 0);
         const qty = Number(input.value || 0);
         if (preview) {
-          const mode = line && line.querySelector('.dev-operation')?.value;
-          preview.textContent = mode === 'CAMBIO'
-            ? `Valor devuelto: ${fmtMoney(Math.max(0, calcRefundAmount(precioBase, ivaPct, devuelta, qty)))}`
-            : fmtMoney(Math.max(0, calcRefundAmount(precioBase, ivaPct, devuelta, qty)));
+          preview.textContent = fmtMoney(Math.max(0, calcRefundAmount(precioBase, ivaPct, devuelta, qty)));
         }
-      });
-      resultados.addEventListener('change', (e) => {
-        const mode = e.target.closest('.dev-operation');
-        if (mode) {
-          const line = mode.closest('.dev-line');
-          const exchange = line && line.querySelector('.dev-exchange');
-          const preview = line && line.querySelector('.dev-refund');
-          if (exchange) exchange.style.display = mode.value === 'CAMBIO' ? 'grid' : 'none';
-          if (preview && mode.value === 'CAMBIO' && !preview.textContent.startsWith('Valor devuelto:')) {
-            preview.textContent = `Valor devuelto: ${preview.textContent}`;
-          } else if (preview && mode.value !== 'CAMBIO') {
-            preview.textContent = preview.textContent.replace(/^Valor devuelto:\s*/, '');
-          }
-          return;
-        }
-        const product = e.target.closest('.dev-product-select');
-        if (product) actualizarTallasCambio(product.closest('.dev-line'));
-      });
-      resultados.addEventListener('input', (e) => {
-        const search = e.target.closest('.dev-product-search');
-        if (!search) return;
-        clearTimeout(searchTimer);
-        const line = search.closest('.dev-line');
-        const query = search.value.trim();
-        searchTimer = setTimeout(() => buscarProductosCambio(line, query), 250);
       });
     }
 
@@ -304,34 +261,7 @@
                 ? `${fmtMoney(precioBase)} base + IVA ${ivaPct}% · ${fmtMoney(precio)} c/u`
                 : `${fmtMoney(precio)} c/u`;
               const operationControls = correctionFlowEnabled
-                ? `<label class="dev-refund-method-wrap">
-                    <span>Tipo de operación</span>
-                    <select class="dev-refund-method dev-operation" aria-label="Tipo de operación" ${can ? '' : 'disabled'}>
-                      <option value="DEVOLUCION">Devolver y reembolsar</option>
-                      <option value="CAMBIO">Cambiar por otro producto</option>
-                    </select>
-                  </label>
-                  <button type="button" class="dev-btn dev-btn-ok" data-dev-return="${det.id_detalle}" data-dev-max="${disponible}" ${can ? '' : 'disabled'}>Continuar</button>
-                  <div class="dev-exchange" style="display:none;">
-                    <label class="dev-refund-method-wrap">
-                      <span>Buscar producto para el cambio</span>
-                      <input class="dev-input dev-product-search" type="search" placeholder="Escribe nombre, marca o código" autocomplete="off" ${can ? '' : 'disabled'}>
-                    </label>
-                    <select class="dev-refund-method dev-product-select" aria-label="Producto para el cambio" ${can ? '' : 'disabled'}>
-                      <option value="">Busca y selecciona un producto</option>
-                    </select>
-                    <select class="dev-refund-method dev-size-select" aria-label="Talla del producto" style="display:none;" ${can ? '' : 'disabled'}>
-                      <option value="">Selecciona talla</option>
-                    </select>
-                    <input class="dev-qty dev-product-qty" type="number" min="${step}" step="${step}" value="1" aria-label="Cantidad de producto nuevo" ${can ? '' : 'disabled'}>
-                    <label class="dev-refund-method-wrap dev-product-amount-wrap" style="display:none;">
-                      <span>Monto que desea llevar en Bs (IVA incluido)</span>
-                      <input class="dev-input dev-product-amount-bs" type="number" min="0.01" step="0.01" placeholder="Ej. 2000" ${can ? '' : 'disabled'}>
-                      <small class="dev-product-amount-preview" aria-live="polite"></small>
-                    </label>
-                    <button type="button" class="dev-btn" data-dev-product-add ${can ? '' : 'disabled'}>Agregar producto</button>
-                    <div class="dev-exchange-items" data-dev-exchange-items></div>
-                  </div>`
+                ? `<button type="button" class="dev-btn dev-btn-ok" data-dev-return="${det.id_detalle}" data-dev-max="${disponible}" ${can ? '' : 'disabled'}>Continuar a caja</button>`
                 : `<label class="dev-refund-method-wrap">
                     <span>Forma de reembolso</span>
                     <select class="dev-refund-method" aria-label="Forma de reembolso" ${can ? '' : 'disabled'}>
@@ -340,7 +270,16 @@
                     </select>
                   </label>
                   <button type="button" class="dev-btn dev-btn-ok" data-dev-return="${det.id_detalle}" data-dev-max="${disponible}" ${can ? '' : 'disabled'}>Devolver</button>`;
-              return `<div class="dev-line ${can ? '' : 'is-off'}">
+              return `<div class="dev-line ${can ? '' : 'is-off'}"
+                data-dev-line
+                data-detail-id="${Number(det.id_detalle)}"
+                data-product-id="${Number(det.id_producto)}"
+                data-size-id="${det.id_talla == null ? '' : Number(det.id_talla)}"
+                data-available="${disponible}"
+                data-price-base="${precioBase}"
+                data-unit="${escapeHtml(unidad)}"
+                data-product-name="${escapeHtml(det.nombre_producto || 'Producto')}"
+                data-size-name="${escapeHtml(det.nombre_talla && det.nombre_talla !== '-' ? det.nombre_talla : '')}">
                 <div>
                   <div class="dev-line-name">${escapeHtml(det.nombre_producto || 'Producto')}</div>
                   <div class="dev-line-meta">Vendidas ${fmtQtyLabel(det.cantidad, unidad)}${talla} · Disponibles ${fmtQtyLabel(disponible, unidad)} · ${precioLabel}</div>
@@ -356,7 +295,7 @@
               </div>`;
             }).join('')
           : '<div class="dev-empty"><strong>Sin productos</strong><span>Esta venta no tiene líneas para devolver.</span></div>';
-        return `<article class="dev-ticket ${tiempoOk ? '' : 'is-late'}">
+        return `<article class="dev-ticket ${tiempoOk ? '' : 'is-late'}" data-sale-id="${Number(venta.id_venta)}">
           <div class="dev-ticket-head">
             <div>
               <strong>Ticket #${venta.id_venta}</strong>
@@ -371,7 +310,9 @@
       if (data.fuera_de_plazo || (data.ventas[0] && data.ventas[0].fuera_de_plazo)) {
         setMsg('devolucionMsg', 'Ticket encontrado, pero ya pasaron 48 horas. No se puede devolver.', 'err');
       } else {
-        setMsg('devolucionMsg', 'Ticket encontrado. Elige cantidad y confirma.', 'ok');
+        setMsg('devolucionMsg', correctionFlowEnabled
+          ? 'Ticket encontrado. Indica la cantidad y continúa a caja.'
+          : 'Ticket encontrado. Elige cantidad y confirma.', 'ok');
       }
     } catch (error) {
       setMsg('devolucionMsg', 'Error al buscar: ' + (error.message || 'conexión'), 'err');
@@ -428,187 +369,12 @@
     }
   }
 
-  async function buscarProductosCambio(line, query) {
-    if (!line || query.length < 2) return;
-    const select = line.querySelector('.dev-product-select');
-    if (!select) return;
-    try {
-      const res = await devFetch('/api/productos?q=' + encodeURIComponent(query));
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !Array.isArray(data.productos)) {
-        throw new Error(data.error || 'No se pudo consultar el catálogo.');
-      }
-      const ivaPct = Math.max(0, Number(line.querySelector('.dev-qty[data-iva]')?.dataset.iva || 0));
-      const detailId = Number(line.querySelector('[data-dev-return]')?.dataset.devReturn);
-      productosCambioPorDetalle.set(detailId, new Map(data.productos.map((product) => [Number(product.id_producto), product])));
-      select.innerHTML = '<option value="">Selecciona un producto</option>' + data.productos.map((product) => {
-        const unit = normalizeUnit(product.unidad_medida);
-        const unitPriceLabel = isWeightOrVolume(unit) ? ` / ${unitLabel(unit)}` : ' c/u';
-        const price = Number(product.precio_venta);
-        const priceLabel = ivaPct > 0
-          ? `${fmtMoney(price)} base + IVA ${ivaPct}% · ${fmtMoney(price * (1 + ivaPct / 100))}${unitPriceLabel}`
-          : `${fmtMoney(price)}${unitPriceLabel}`;
-        const label = `${product.marca ? product.marca + ' - ' : ''}${product.nombre} · ${priceLabel}`;
-        return `<option value="${Number(product.id_producto)}">${escapeHtml(label)}</option>`;
-      }).join('');
-      if (!data.productos.length) select.innerHTML = '<option value="">No hay coincidencias</option>';
-    } catch (error) {
-      setMsg('devolucionMsg', error.message || 'No se pudo buscar el producto del cambio.', 'err');
-    }
-  }
-
-  function actualizarTallasCambio(line) {
-    if (!line) return;
-    const productId = Number(line.querySelector('.dev-product-select')?.value);
-    const detailId = Number(line.querySelector('[data-dev-return]')?.dataset.devReturn);
-    const product = productosCambioPorDetalle.get(detailId)?.get(productId);
-    const sizeSelect = line.querySelector('.dev-size-select');
-    const amountWrap = line.querySelector('.dev-product-amount-wrap');
-    const quantityInput = line.querySelector('.dev-product-qty');
-    const amountInput = line.querySelector('.dev-product-amount-bs');
-    const preview = line.querySelector('.dev-product-amount-preview');
-    const amountMode = product && isWeightOrVolume(product.unidad_medida);
-    if (amountWrap) amountWrap.style.display = amountMode ? 'grid' : 'none';
-    if (quantityInput) quantityInput.style.display = amountMode ? 'none' : '';
-    if (amountInput && !amountMode) amountInput.value = '';
-    if (preview) preview.textContent = '';
-    if (!sizeSelect) return;
-    if (!product || !Array.isArray(product.tallas) || !product.tallas.length) {
-      sizeSelect.style.display = 'none';
-      sizeSelect.innerHTML = '<option value="">Sin talla</option>';
-      return;
-    }
-    sizeSelect.style.display = '';
-    sizeSelect.innerHTML = '<option value="">Selecciona talla</option>' + product.tallas.map((size) =>
-      `<option value="${Number(size.id_talla)}">${escapeHtml(size.nombre)} · Stock ${fmtQty(size.cantidad)}</option>`
-    ).join('');
-  }
-
-  function renderArticulosCambio(line) {
-    if (!line) return;
-    const detailId = Number(line.querySelector('[data-dev-return]')?.dataset.devReturn);
-    const items = articulosCambioPorDetalle.get(detailId) || [];
-    const target = line.querySelector('[data-dev-exchange-items]');
-    if (!target) return;
-    const ivaPct = Math.max(0, Number(line.querySelector('.dev-qty[data-iva]')?.dataset.iva || 0));
-    target.innerHTML = items.length
-      ? items.map((item, index) => {
-          const isMeasured = isWeightOrVolume(item.unidad_medida);
-          const description = isMeasured
-            ? `${escapeHtml(item.nombre)} · ${fmtQty(item.cantidad)} ${unitLabel(item.unidad_medida)} por ${fmtBs(item.monto_bs)}`
-            : `${escapeHtml(item.nombre)} · ${fmtQty(item.cantidad)} × ${fmtMoney(item.precio_unitario * (1 + ivaPct / 100))} c/u con IVA`;
-          const itemBase = roundMoney(item.cantidad * item.precio_unitario);
-          const itemTotal = roundMoney(itemBase + roundMoney(itemBase * ivaPct / 100));
-          const total = isMeasured ? fmtBs(item.monto_bs_calculado) : fmtMoney(itemTotal);
-          return `<div class="dev-exchange-item">
-            <span>${description}</span>
-            <strong>${total}</strong>
-            <button type="button" class="dev-btn" data-dev-product-remove="${index}" aria-label="Quitar producto">Quitar</button>
-          </div>`;
-        }).join('')
-      : '<span class="dev-line-meta">Aún no agregas productos al cambio.</span>';
-  }
-
-  async function agregarProductoCambio(line) {
-    if (!line) return;
-    const detailId = Number(line.querySelector('[data-dev-return]')?.dataset.devReturn);
-    const productId = Number(line.querySelector('.dev-product-select')?.value);
-    const product = productosCambioPorDetalle.get(detailId)?.get(productId);
-    const sizeSelect = line.querySelector('.dev-size-select');
-    const sizeId = sizeSelect && sizeSelect.style.display !== 'none'
-      ? Number(sizeSelect.value) || null
-      : null;
-    const amountMode = isWeightOrVolume(product && product.unidad_medida);
-    const unitPrice = Number(product && product.precio_venta);
-    let quantity;
-    let amountBs = null;
-    let amountBsCalculated = null;
-    if (!product) {
-      setMsg('devolucionMsg', 'Busca y selecciona el producto que recibirá el cliente.', 'err');
-      return;
-    }
-    if (Array.isArray(product.tallas) && product.tallas.length && !sizeId) {
-      setMsg('devolucionMsg', 'Selecciona la talla del producto de cambio.', 'err');
-      return;
-    }
-    if (!(unitPrice > 0) || !Number.isFinite(unitPrice)) {
-      setMsg('devolucionMsg', 'El producto no tiene un precio de venta válido.', 'err');
-      return;
-    }
-    if (amountMode) {
-      amountBs = Number(line.querySelector('.dev-product-amount-bs')?.value);
-      if (!Number.isFinite(amountBs) || amountBs <= 0) {
-        setMsg('devolucionMsg', 'Indica el monto en bolívares que quiere llevar el cliente.', 'err');
-        return;
-      }
-      try {
-        const tasa = window._caja && typeof window._caja.getTasa === 'function'
-          ? Number(await window._caja.getTasa())
-          : 0;
-        if (!(tasa > 0)) throw new Error('No hay una tasa de cambio válida para calcular el peso o volumen.');
-        const originalLine = line.querySelector('.dev-qty[data-iva]');
-        const ivaPct = Math.max(0, Number(originalLine && originalLine.dataset.iva || 0));
-        quantity = Math.floor(
-          (amountBs / (tasa * unitPrice * (1 + ivaPct / 100))) * 1_000_000
-        ) / 1_000_000;
-        if (!(quantity > 0) || !Number.isFinite(quantity)) {
-          throw new Error('El monto indicado es demasiado pequeño para calcular una cantidad válida.');
-        }
-        amountBsCalculated = Number((quantity * unitPrice * (1 + ivaPct / 100) * tasa).toFixed(2));
-        if (!(amountBsCalculated > 0)) {
-          throw new Error('El monto indicado es demasiado pequeño para generar una factura válida.');
-        }
-        const preview = line.querySelector('.dev-product-amount-preview');
-        if (preview) preview.textContent = `Equivale a ${fmtQty(quantity)} ${unitLabel(product.unidad_medida)}; total calculado ${fmtBs(amountBsCalculated)}.`;
-      } catch (error) {
-        setMsg('devolucionMsg', error.message || 'No se pudo calcular la cantidad del producto.', 'err');
-        return;
-      }
-    } else {
-      quantity = Number(line.querySelector('.dev-product-qty')?.value);
-      if (!Number.isFinite(quantity) || quantity <= 0) {
-        setMsg('devolucionMsg', 'Indica una cantidad válida para el producto de cambio.', 'err');
-        return;
-      }
-    }
-    const items = articulosCambioPorDetalle.get(detailId) || [];
-    items.push({
-      id_producto: Number(product.id_producto),
-      id_talla: sizeId,
-      ...(amountMode
-        ? { monto_bs: amountBs, monto_bs_calculado: amountBsCalculated }
-        : {}),
-      cantidad: quantity,
-      precio_unitario: unitPrice,
-      unidad_medida: normalizeUnit(product.unidad_medida),
-      nombre: `${product.marca ? product.marca + ' - ' : ''}${product.nombre}${sizeId ? ` · ${sizeSelect.selectedOptions[0].textContent.split(' · ')[0]}` : ''}`
-    });
-    articulosCambioPorDetalle.set(detailId, items);
-    renderArticulosCambio(line);
-    setMsg('devolucionMsg', '');
-  }
-
-  function quitarProductoCambio(line, index) {
-    if (!line) return;
-    const detailId = Number(line.querySelector('[data-dev-return]')?.dataset.devReturn);
-    const items = articulosCambioPorDetalle.get(detailId) || [];
-    items.splice(index, 1);
-    articulosCambioPorDetalle.set(detailId, items);
-    renderArticulosCambio(line);
-  }
-
   async function iniciarCorreccion(idDetalle, cantidadMax, line) {
     const qtyEl = document.getElementById('devQty-' + idDetalle);
     const cantidad = Number(qtyEl ? qtyEl.value : cantidadMax);
     const max = Number(cantidadMax || 0);
-    const tipo = line.querySelector('.dev-operation')?.value || 'DEVOLUCION';
-    const itemsCambio = articulosCambioPorDetalle.get(Number(idDetalle)) || [];
     if (!Number.isFinite(cantidad) || cantidad <= 0 || cantidad > max + 1e-9) {
       setMsg('devolucionMsg', 'Cantidad inválida. Máximo: ' + fmtQty(max), 'err');
-      return;
-    }
-    if (tipo === 'CAMBIO' && !itemsCambio.length) {
-      setMsg('devolucionMsg', 'Agrega al menos un producto nuevo para procesar el cambio.', 'err');
       return;
     }
     try {
@@ -624,24 +390,42 @@
         Number(input.dataset.returned || 0),
         cantidad
       );
-      const returnLine = line.querySelector('.dev-line-name');
+      const ticket = line.closest('.dev-ticket');
+      const retainedLines = Array.from(ticket ? ticket.querySelectorAll('[data-dev-line]') : [])
+        .flatMap((invoiceLine) => {
+          const available = Number(invoiceLine.dataset.available || 0);
+          const returned = Number(invoiceLine.dataset.detailId) === Number(idDetalle) ? cantidad : 0;
+          const remaining = Math.max(0, available - returned);
+          if (remaining <= 1e-9) return [];
+          const productName = invoiceLine.dataset.productName || 'Producto';
+          const sizeName = invoiceLine.dataset.sizeName;
+          return [{
+            id_detalle: Number(invoiceLine.dataset.detailId),
+            id_producto: Number(invoiceLine.dataset.productId),
+            id_talla: invoiceLine.dataset.sizeId ? Number(invoiceLine.dataset.sizeId) : null,
+            cantidad: remaining,
+            precio_unitario: Number(invoiceLine.dataset.priceBase || 0),
+            unidad_medida: invoiceLine.dataset.unit || 'UNIDAD',
+            nombre: sizeName ? `${productName} · Talla ${sizeName}` : productName
+          }];
+        });
+      const selectedRowName = line.dataset.productName || 'Producto devuelto';
+      const selectedSize = line.dataset.sizeName;
       const returnUnit = input.dataset.unit || 'UNIDAD';
       const prepared = {
         id_detalle: Number(idDetalle),
+        id_venta: Number(ticket && ticket.dataset.saleId || 0),
         cantidad,
-        tipo_operacion: tipo,
         monto_usd: returnedAmount,
         iva_porcentaje: Number(input.dataset.iva || 0),
         tasa_dolar: tasa,
-        nombre: returnLine ? returnLine.textContent.trim() : 'Producto devuelto',
+        nombre: selectedSize ? `${selectedRowName} · Talla ${selectedSize}` : selectedRowName,
         unidad: unitLabel(returnUnit),
-        items_cambio: tipo === 'CAMBIO' ? itemsCambio : []
+        invoiceItems: retainedLines
       };
       if (!window._caja || typeof window._caja.startReturnCorrection !== 'function' ||
           !window._caja.startReturnCorrection(prepared)) {
         setMsg('devolucionMsg', 'No se pudo pasar la operación al carrito de caja.', 'err');
-      } else {
-        articulosCambioPorDetalle.clear();
       }
     } catch (error) {
       setMsg('devolucionMsg', error.message || 'No se pudo calcular la liquidación.', 'err');
