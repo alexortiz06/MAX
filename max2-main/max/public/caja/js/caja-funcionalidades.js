@@ -1547,10 +1547,24 @@ function startReturnCorrection(draft) {
       delete item.monto_bs_venta;
     }
   });
-  if (typeof window.cerrarDevolucionesPanel === 'function') window.cerrarDevolucionesPanel();
+  if (typeof window.cerrarDevolucionesPanel === 'function') {
+    window.cerrarDevolucionesPanel();
+  } else {
+    const panelWrap = document.getElementById('panelDevolucionesWrap');
+    if (panelWrap) panelWrap.style.display = 'none';
+  }
+  const panelWrap = document.getElementById('panelDevolucionesWrap');
+  if (panelWrap) panelWrap.style.display = 'none';
+  posFilterCategoria = '';
+  posSearchQuery = '';
+  const search = document.getElementById('posSearch');
+  if (search) search.value = '';
+  document.querySelectorAll('.pos-dept-btn').forEach((button) => {
+    button.classList.toggle('active', button.dataset.cat === '');
+  });
+  renderPosProductGrid();
   renderCart();
   setTimeout(() => {
-    const search = document.getElementById('posSearch');
     if (search) search.focus();
   }, 50);
   showNotification('Factura cargada en caja. Agrega el producto nuevo desde el catálogo o continúa a Pagar para reembolsar.', 'ok', 4500);

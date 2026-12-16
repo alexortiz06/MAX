@@ -135,7 +135,7 @@
         const max = Number(btn.getAttribute('data-dev-max'));
         const line = btn.closest('.dev-line');
         if (correctionFlowEnabled) {
-          if (id && line) iniciarCorreccion(id, max, line);
+          if (id && line) iniciarCorreccion(id, max, line, btn);
         } else {
           const method = line && line.querySelector('.dev-refund-method');
           if (id) procesarDevolucionAnterior(id, max, method ? method.value : '');
@@ -369,7 +369,7 @@
     }
   }
 
-  async function iniciarCorreccion(idDetalle, cantidadMax, line) {
+  async function iniciarCorreccion(idDetalle, cantidadMax, line, button) {
     const qtyEl = document.getElementById('devQty-' + idDetalle);
     const cantidad = Number(qtyEl ? qtyEl.value : cantidadMax);
     const max = Number(cantidadMax || 0);
@@ -377,10 +377,29 @@
       setMsg('devolucionMsg', 'Cantidad inválida. Máximo: ' + fmtQty(max), 'err');
       return;
     }
+    const buttonText = button ? button.textContent : '';
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Pasando a caja…';
+    }
+    setMsg('devolucionMsg', 'Preparando la operación y abriendo caja…');
     try {
-      const tasa = window._caja && typeof window._caja.getTasa === 'function'
-        ? Number(await window._caja.getTasa())
+      let tasa = window._caja && typeof window._caja.getTasaState === 'function'
+        ? Number(window._caja.getTasaState().price || 0)
         : 0;
+      if (!(tasa > 0) && window._caja && typeof window._caja.getTasa === 'function') {
+        let timeoutId;
+        try {
+          tasa = Number(await Promise.race([
+            window._caja.getTasa(),
+            new Promise((_, reject) => {
+              timeoutId = setTimeout(() => reject(new Error('La tasa está tardando demasiado. Revisa la conexión e intenta de nuevo.')), 10000);
+            })
+          ]));
+        } finally {
+          clearTimeout(timeoutId);
+        }
+      }
       if (!(tasa > 0)) throw new Error('No hay una tasa válida para calcular la corrección.');
       const input = line.querySelector('.dev-qty[data-iva]');
       if (!input) throw new Error('No se pudieron leer los precios e impuestos de la devolución.');
@@ -429,6 +448,11 @@
       }
     } catch (error) {
       setMsg('devolucionMsg', error.message || 'No se pudo calcular la liquidación.', 'err');
+    } finally {
+      if (button && button.isConnected) {
+        button.disabled = false;
+        button.textContent = buttonText;
+      }
     }
   }
 
@@ -436,7 +460,7 @@
     const button = document.querySelector(`[data-dev-return="${Number(idDetalle)}"]`);
     const line = button && button.closest('.dev-line');
     if (!line) return;
-    if (correctionFlowEnabled) return iniciarCorreccion(idDetalle, cantidadMax, line);
+    if (correctionFlowEnabled) return iniciarCorreccion(idDetalle, cantidadMax, line, button);
     const method = line.querySelector('.dev-refund-method');
     return procesarDevolucionAnterior(idDetalle, cantidadMax, method ? method.value : '');
   }
