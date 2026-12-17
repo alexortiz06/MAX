@@ -443,7 +443,7 @@
         invoiceItems: retainedLines
       };
       if (!window._caja || typeof window._caja.startReturnCorrection !== 'function' ||
-          !window._caja.startReturnCorrection(prepared)) {
+          !(await window._caja.startReturnCorrection(prepared))) {
         setMsg('devolucionMsg', 'No se pudo pasar la operación al carrito de caja.', 'err');
       }
     } catch (error) {

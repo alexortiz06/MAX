@@ -9,6 +9,6 @@
     "cashClosing": true,
     "priceControl": true,
     "invoiceHistoryPreview": true,
-    "correctedReturns": false
+    "correctedReturns": true
   }
 }

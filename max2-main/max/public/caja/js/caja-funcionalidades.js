@@ -116,6 +116,13 @@ function formatStockQty(n, unidad) {
   return String(parseFloat(v.toFixed(3)));
 }
 
+function fmtQty(n) {
+  const value = Number(n);
+  if (!Number.isFinite(value)) return '0';
+  if (Math.abs(value - Math.round(value)) < 1e-9) return String(Math.round(value));
+  return String(parseFloat(value.toFixed(6)));
+}
+
 function formatStockLabel(n, unidad) {
   const v = Number(n);
   if (!Number.isFinite(v)) return '0';
@@ -612,6 +619,7 @@ async function ensureTasaAlAbrirCaja() {
 document.addEventListener('DOMContentLoaded', async () => {
   if (document.getElementById('posProductGrid') || document.getElementById('ventaProducto')) {
     console.log('=== INICIANDO CAJA ===');
+    initPosValeryUI();
 
     try {
       console.log('Cargando datos iniciales...');
@@ -696,7 +704,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       const precioBsEl = document.getElementById('ventaPrecioUnitarioBs');
       if (cantidadEl) cantidadEl.addEventListener('input', calcularTotalesForm);
       if (precioBsEl) precioBsEl.addEventListener('input', calcularTotalesForm);
-    initPosValeryUI();
     // Mantener tasa actualizada si hay internet
     if (!cajaTasaRefreshTimer) {
       cajaTasaRefreshTimer = setInterval(() => { refreshTasaFromServer(false).catch(() => {}); }, TASA_REFRESH_MS);
@@ -1337,6 +1344,9 @@ function calcularDescuento(promocion, subtotal, subtotalCarrito, item) {
 }
 
 function renderCart() {
+  if (cajaReturnDraft && typeof syncPosTicketUI === 'function') {
+    syncPosTicketUI(0, 0, 0, 0);
+  }
   const cont = document.getElementById('ventaDetalle');
   if (cajaCart.length === 0 && !cajaReturnDraft) {
     if (cont) cont.innerHTML = '<div class="item">Carrito vacío. Agrega productos para la venta.</div>';
@@ -1511,7 +1521,7 @@ function renderCart() {
 }
 
 window.removeCartItem = function(idx) { cajaCart.splice(idx,1); renderCart(); };
-function startReturnCorrection(draft) {
+async function startReturnCorrection(draft) {
   if (cajaReturnDraft) {
     showNotification('Ya hay una devolución o cambio pendiente en este ticket.', 'error', 4000);
     return false;
@@ -1520,7 +1530,7 @@ function startReturnCorrection(draft) {
     showNotification('No se pudo preparar la devolución. Vuelve a buscar el ticket.', 'error', 4000);
     return false;
   }
-  cajaReturnDraft = {
+  const returnDraft = {
     id_detalle: Number(draft.id_detalle),
     cantidad: Number(draft.cantidad),
     monto_usd: roundMoney(Number(draft.monto_usd || 0)),
@@ -1539,21 +1549,12 @@ function startReturnCorrection(draft) {
       nombre: String(item.nombre || 'Producto')
     })) : []
   };
-  if (!(cajaReturnDraft.tasa_dolar > 0)) {
-    cajaReturnDraft = null;
+  if (!(returnDraft.tasa_dolar > 0)) {
     showNotification('No hay una tasa de cambio válida para preparar la devolución.', 'error', 4000);
     return false;
   }
-  cajaCart.forEach((item) => {
-    item.no_aplicar_promocion = true;
-    if (isPesoVolumenUnidad(item.unidad_medida) && Number(item.monto_bs_venta) > 0) {
-      item.monto_bs_cambio = Number(item.monto_bs_venta);
-      item.cantidad = Math.floor(
-        (item.monto_bs_cambio / (cajaReturnDraft.tasa_dolar * Number(item.precio_unitario) * (1 + cajaReturnDraft.iva_porcentaje / 100))) * 1_000_000
-      ) / 1_000_000;
-      delete item.monto_bs_venta;
-    }
-  });
+  cajaCart.length = 0;
+  cajaReturnDraft = returnDraft;
   if (typeof window.cerrarDevolucionesPanel === 'function') {
     window.cerrarDevolucionesPanel();
   } else {
@@ -1569,12 +1570,30 @@ function startReturnCorrection(draft) {
   document.querySelectorAll('.pos-dept-btn').forEach((button) => {
     button.classList.toggle('active', button.dataset.cat === '');
   });
-  renderPosProductGrid();
+  const productGrid = document.getElementById('posProductGrid');
+  if (productGrid) productGrid.style.display = '';
+  const catalog = productGrid && productGrid.closest('.pos-catalog');
+  if (catalog) catalog.style.display = 'flex';
   renderCart();
+  const ticketBody = document.getElementById('posTicketBody');
+  if (!ticketBody) {
+    showNotification('No se encontró el ticket visible de caja para mostrar la devolución.', 'error', 6000);
+    return false;
+  }
+  if (typeof syncPosTicketUI === 'function') syncPosTicketUI(0, 0, 0, 0);
+  if (typeof loadProductosForCaja === 'function' && (!productosCajaLoaded || !productosCache.length)) {
+    const loaded = await loadProductosForCaja({ force: true });
+    if (!loaded) {
+      showNotification('La devolución está cargada, pero no se pudo cargar el catálogo. Revisa la conexión e inténtalo de nuevo.', 'error', 6000);
+    }
+  }
+  if (typeof renderPosProductGrid === 'function') renderPosProductGrid();
   setTimeout(() => {
     if (search) search.focus();
   }, 50);
-  showNotification('Factura cargada en caja. Agrega el producto nuevo desde el catálogo o continúa a Pagar para reembolsar.', 'ok', 4500);
+  if (productosCajaLoaded) {
+    showNotification('Devolución cargada en caja. Agrega el producto nuevo desde el catálogo o continúa a Pagar para reembolsar.', 'ok', 4500);
+  }
   return true;
 }
 
@@ -3356,6 +3375,8 @@ function syncPosTicketUI(totalUsd, descUsd, totalBs, descBs) {
   const linesEl = document.getElementById('posTotalLineas');
   const headUsd = document.getElementById('posHeaderTotalUsd');
   const headBs = document.getElementById('posHeaderTotalBs');
+  const headUsdLabel = document.getElementById('posHeaderTotalUsdLabel');
+  const headBsLabel = document.getElementById('posHeaderTotalBsLabel');
   const ivaFoot = document.getElementById('posIvaFoot');
   const footBase = document.getElementById('posFootBase');
   const footIva = document.getElementById('posFootIva');
@@ -3384,6 +3405,8 @@ function syncPosTicketUI(totalUsd, descUsd, totalBs, descBs) {
   const negativeBalance = cajaReturnDraft && netTotalUsd < -0.009;
   if (headUsd) headUsd.textContent = `${negativeBalance ? '−' : ''}${roundUpMoney(totalConIvaUsd).toFixed(2)}`;
   if (headBs) headBs.textContent = `${negativeBalance ? '−' : ''}${fmtBs(totalConIvaBs)}`;
+  if (headUsdLabel) headUsdLabel.textContent = cajaReturnDraft ? (negativeBalance ? 'A devolver $' : 'Saldo $') : 'Total $';
+  if (headBsLabel) headBsLabel.textContent = cajaReturnDraft ? (negativeBalance ? 'A devolver Bs' : 'Saldo Bs') : 'Total Bs';
   const usdChip = headUsd && headUsd.closest('.pos-total-chip');
   if (usdChip) usdChip.style.display = CAJA_MAYOR_MODE ? 'none' : '';
   const retainedItems = cajaReturnDraft ? cajaReturnDraft.invoiceItems || [] : [];
@@ -3406,6 +3429,10 @@ function syncPosTicketUI(totalUsd, descUsd, totalBs, descBs) {
   }
 
   if (!body) return;
+  const ticket = body.closest('.pos-ticket');
+  const tableWrap = body.closest('.pos-ticket-table-wrap');
+  if (ticket) ticket.style.display = 'flex';
+  if (tableWrap) tableWrap.style.display = '';
   if (!cajaCart.length && !cajaReturnDraft) {
     body.innerHTML = '<tr class="empty-row"><td colspan="4">Carrito vacío. Toca un producto a la derecha.</td></tr>';
     return;
