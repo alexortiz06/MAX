@@ -2013,6 +2013,11 @@ function destroyChartOnCanvas(canvas) {
 async function cargarMargenCategoria() {
     if (typeof window.maxSetupFeatureEnabled === 'function' &&
         !window.maxSetupFeatureEnabled('priceControl')) return;
+    const periodo = document.getElementById('selectGananciasDashboard')?.value || 'categoria';
+    if (periodo !== 'categoria') {
+        await cargarGananciasPorCategoria(periodo);
+        return;
+    }
     const wrapId = 'margenChartWrap';
     const canvasId = 'margenChart';
     try {
@@ -2169,6 +2174,137 @@ async function cargarMargenCategoria() {
     }
 }
 window.cargarMargenCategoria = cargarMargenCategoria;
+
+async function cargarGananciasPorCategoria(periodo) {
+    const wrapId = 'margenChartWrap';
+    const canvasId = 'margenChart';
+    const formatoBs = new Intl.NumberFormat('es-VE', { maximumFractionDigits: 0 });
+    try {
+        const [gananciasRes, tasaRes] = await Promise.all([
+            fetch(`/api/dashboard/ganancias-categorias?periodo=${encodeURIComponent(periodo)}`, { credentials: 'include' }),
+            fetch('/api/tasa-bcv', { credentials: 'include' })
+        ]);
+        const [ganancias, tasaData] = await Promise.all([gananciasRes.json(), tasaRes.json()]);
+        if (!gananciasRes.ok || !ganancias.ok) {
+            throw new Error(ganancias.error || 'No se pudieron cargar las ganancias del período.');
+        }
+        if (!tasaRes.ok) throw new Error(tasaData.error || 'No se pudo consultar la tasa vigente.');
+        const tasa = Number(tasaData.tasa || tasaData.valor || (tasaData.current && tasaData.current.price));
+        if (!Number.isFinite(tasa) || tasa <= 0) throw new Error('El sistema no devolvió una tasa válida.');
+
+        const categorias = (Array.isArray(ganancias.categorias) ? ganancias.categorias : [])
+            .map((categoria) => ({
+                nombre: categoria.categoria || 'Sin categoría',
+                unidades: Number(categoria.unidades_vendidas || 0),
+                gananciaBs: Number(categoria.ganancia_usd || 0) * tasa
+            }));
+        if (!categorias.length) {
+            window.MaxDashCharts.showEmpty(wrapId, 'No hay categorías con ganancias configuradas en este período');
+            window.margenChartInstance = null;
+            return;
+        }
+
+        window.MaxDashCharts.waitChart(() => {
+            const canvasEl = window.MaxDashCharts.ensureCanvas(wrapId, canvasId);
+            if (!canvasEl) return;
+            destroyChartOnCanvas(canvasEl);
+
+            const labels = categorias.map((categoria) => (
+                categoria.nombre.length > 18 ? categoria.nombre.slice(0, 16) + '…' : categoria.nombre
+            ));
+            const valores = categorias.map((categoria) => categoria.gananciaBs);
+            const color = '#2563eb';
+            const valueLabelsPlugin = {
+                id: 'gananciasCategoriasValueLabels',
+                afterDatasetsDraw(chart) {
+                    const meta = chart.getDatasetMeta(0);
+                    if (!meta || !meta.data) return;
+                    chart.ctx.save();
+                    chart.ctx.font = '600 12px DM Sans, sans-serif';
+                    chart.ctx.textAlign = 'center';
+                    chart.ctx.textBaseline = 'bottom';
+                    chart.ctx.fillStyle = color;
+                    meta.data.forEach((bar, i) => {
+                        chart.ctx.fillText(`Bs. ${formatoBs.format(valores[i])}`, bar.x, bar.y - 6);
+                    });
+                    chart.ctx.restore();
+                }
+            };
+
+            window.margenChartInstance = new Chart(canvasEl.getContext('2d'), {
+                type: 'bar',
+                data: {
+                    labels,
+                    datasets: [{
+                        label: 'Ganancia (Bs.)',
+                        data: valores,
+                        backgroundColor: color + 'cc',
+                        borderColor: color,
+                        borderWidth: 2,
+                        borderRadius: 8,
+                        maxBarThickness: categorias.length === 1 ? 96 : 56
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    animation: { duration: 500 },
+                    layout: { padding: { top: 24, bottom: 4 } },
+                    plugins: {
+                        legend: { display: false },
+                        tooltip: {
+                            backgroundColor: '#0f172a',
+                            padding: 10,
+                            cornerRadius: 8,
+                            callbacks: {
+                                title: (items) => categorias[items[0]?.dataIndex]?.nombre || '',
+                                label: (context) => {
+                                    const categoria = categorias[context.dataIndex];
+                                    return [
+                                        `Ganancia: Bs. ${formatoBs.format(categoria.gananciaBs)}`,
+                                        `Unidades vendidas: ${categoria.unidades}`
+                                    ];
+                                }
+                            }
+                        }
+                    },
+                    scales: {
+                        x: {
+                            grid: { display: false },
+                            ticks: {
+                                color: '#64748b',
+                                font: { size: 12, weight: '600' },
+                                maxRotation: 45,
+                                minRotation: 0
+                            }
+                        },
+                        y: {
+                            beginAtZero: true,
+                            grid: { color: 'rgba(148,163,184,0.28)', drawBorder: false },
+                            ticks: {
+                                color: '#64748b',
+                                callback: (value) => `Bs. ${formatoBs.format(value)}`
+                            },
+                            title: {
+                                display: true,
+                                text: 'Ganancia (bolívares)',
+                                color: '#64748b'
+                            }
+                        }
+                    }
+                },
+                plugins: [valueLabelsPlugin]
+            });
+            requestAnimationFrame(() => {
+                try { window.margenChartInstance && window.margenChartInstance.resize(); } catch (_) {}
+            });
+        });
+    } catch (e) {
+        console.error('Error cargando ganancias por categoría:', e);
+        window.MaxDashCharts.showEmpty(wrapId, 'Error al cargar las ganancias por categoría');
+        window.margenChartInstance = null;
+    }
+}
 
 // Cargar top 10 utilidad por producto
 async function cargarTop10Utilidad() {

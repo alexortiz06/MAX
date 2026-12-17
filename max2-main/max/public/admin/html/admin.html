@@ -1160,7 +1160,12 @@
                             </div>
                             <div class="chart-container" data-setup-feature="priceControl">
                                 <div class="chart-header">
-                                    <h4 class="chart-title">Ganancia configurada por categoría</h4>
+                                    <h4 class="chart-title">Ganancias por categoría</h4>
+                                    <select id="selectGananciasDashboard" class="input" style="width:auto;" onchange="if(typeof cargarMargenCategoria === 'function') cargarMargenCategoria()">
+                                        <option value="categoria" selected>Categoría</option>
+                                        <option value="semana">Semanal</option>
+                                        <option value="dia">Día</option>
+                                    </select>
                                 </div>
                                 <div class="chart-canvas dash-chart-canvas" id="margenChartWrap">
                                     <canvas id="margenChart"></canvas>

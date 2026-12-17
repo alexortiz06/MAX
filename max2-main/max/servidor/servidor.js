@@ -5639,6 +5639,52 @@ app.put('/api/control-precios/:id', requiereRol('administrador'), requiereSetupF
   }
 });
 
+app.get('/api/dashboard/ganancias-categorias', requiereRol('administrador'), requiereSetupFeature('priceControl'), async (req, res) => {
+  const periodo = String(req.query.periodo || '');
+  if (!['semana', 'dia'].includes(periodo)) {
+    return res.status(400).json({ ok: false, error: 'Selecciona un período válido.' });
+  }
+
+  try {
+    await ensureVentasCorreccionesSchema(pool);
+    await ensureControlPreciosSchema();
+    const inicio = periodo === 'semana'
+      ? 'DATE_SUB(CURDATE(), INTERVAL 6 DAY)'
+      : 'CURDATE()';
+    const [categorias] = await pool.query(
+      `SELECT COALESCE(NULLIF(TRIM(c.nombre), ''), 'Sin categoría') AS categoria,
+              SUM(d.cantidad) AS unidades_vendidas,
+              ROUND(SUM(d.cantidad * (p.precio_venta - p.precio_costo)), 2) AS ganancia_usd
+       FROM ventas v
+       JOIN detalleventa d ON d.id_venta = v.id_venta
+       JOIN productos p ON p.id_producto = d.id_producto
+       LEFT JOIN categorias c ON c.id_categoria = p.id_categoria
+       WHERE ${activeSalePredicate('v')}
+         AND v.fecha_hora >= ${inicio}
+         AND v.fecha_hora < DATE_ADD(CURDATE(), INTERVAL 1 DAY)
+         AND p.precio_costo IS NOT NULL
+         AND p.porcentaje_ganancia IS NOT NULL
+         AND p.precio_venta IS NOT NULL
+         AND NOT (p.nombre = 'Producto eliminado' AND p.marca = '-')
+       GROUP BY c.id_categoria, c.nombre
+       HAVING SUM(d.cantidad) > 0
+       ORDER BY ganancia_usd DESC, categoria ASC`
+    );
+    return res.json({
+      ok: true,
+      periodo,
+      categorias: categorias.map((categoria) => ({
+        ...categoria,
+        unidades_vendidas: Number(categoria.unidades_vendidas || 0),
+        ganancia_usd: Number(categoria.ganancia_usd || 0)
+      }))
+    });
+  } catch (e) {
+    console.error('Error cargando ganancias por categoría:', e.message || e);
+    return res.status(500).json({ ok: false, error: 'No se pudieron cargar las ganancias del período.' });
+  }
+});
+
 // ---------------- Rutas públicas para Productos (CAJA y front) ----------------
 // Listado de productos (para Caja) -> incluye tallas y cantidades
 app.get('/api/productos', requiereRol('cualquiera'), async (req, res) => {
