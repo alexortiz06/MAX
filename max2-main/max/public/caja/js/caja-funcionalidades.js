@@ -2122,6 +2122,7 @@ async function confirmarPagoYRegistrar() {
     moneda: l.moneda || (isUsdForma(l.forma_pago) ? 'usd' : 'bs'),
     monto_bs: l.monto_bs,
     monto_usd: l.monto_usd,
+    tasa,
     recibido_bs: l.recibido_bs,
     recibido_usd: l.recibido_usd,
     cambio_bs: l.cambio_bs,

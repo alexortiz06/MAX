@@ -729,8 +729,63 @@ async function lockAndValidateSaleStock(conn, itemsInput, options = {}) {
     }
   }
 
-  return { items, products, quantityByProduct, quantityBySize };
+  return { items, products, quantityByProduct, quantityBySize, productsWithSizes };
 }
+
+async function syncProductStockFromSizes(conn, productId) {
+  const [rows] = await conn.query(
+    `SELECT COALESCE(SUM(cantidad), 0) AS total
+     FROM inventario
+     WHERE id_producto = ?`,
+    [productId]
+  );
+  const total = Number(rows[0]?.total) || 0;
+  if (await columnExists(conn, 'productos', 'usa_tallas')) {
+    await conn.query(
+      'UPDATE productos SET inventario = ?, usa_tallas = 1 WHERE id_producto = ?',
+      [total, productId]
+    );
+  } else {
+    await conn.query(
+      'UPDATE productos SET inventario = ? WHERE id_producto = ?',
+      [total, productId]
+    );
+  }
+  return total;
+}
+
+async function reconcileSizedProductStock() {
+  try {
+    if (await columnExists(pool, 'productos', 'usa_tallas')) {
+      await pool.query(
+        `UPDATE productos p
+         JOIN (
+           SELECT id_producto, COALESCE(SUM(cantidad), 0) AS total
+           FROM inventario
+           GROUP BY id_producto
+         ) i ON i.id_producto = p.id_producto
+         SET p.inventario = i.total, p.usa_tallas = 1`
+      );
+    } else {
+      await pool.query(
+        `UPDATE productos p
+         JOIN (
+           SELECT id_producto, COALESCE(SUM(cantidad), 0) AS total
+           FROM inventario
+           GROUP BY id_producto
+         ) i ON i.id_producto = p.id_producto
+         SET p.inventario = i.total`
+      );
+    }
+    console.log('Inventario por talla conciliado con el stock total.');
+  } catch (e) {
+    console.warn('No se pudo conciliar el inventario por talla:', e.message || e);
+  }
+}
+
+(async () => {
+  await reconcileSizedProductStock();
+})();
 
 async function decrementSaleStock(conn, stock) {
   for (const [key, quantity] of stock.quantityBySize) {
@@ -743,7 +798,11 @@ async function decrementSaleStock(conn, stock) {
       throw errorVenta(`El stock de la talla ${sizeId} cambió durante la venta. Intenta de nuevo.`, 409);
     }
   }
+  for (const productId of stock.productsWithSizes || []) {
+    await syncProductStockFromSizes(conn, productId);
+  }
   for (const [productId, quantity] of stock.quantityByProduct) {
+    if ((stock.productsWithSizes || new Set()).has(productId)) continue;
     const [result] = await conn.query(
       'UPDATE productos SET inventario = inventario - ? WHERE id_producto = ? AND inventario >= ?',
       [quantity, productId, quantity]
@@ -755,7 +814,7 @@ async function decrementSaleStock(conn, stock) {
 }
 
 // Helper: procesar venta (reusable por /api/ventas y /api/caja/venta)
-function normalizeAndValidateSalePayments(pagosInput, totalVenta, tasaGeneral) {
+function normalizeAndValidateSalePayments(pagosInput, totalVenta, tasaGeneral, cajaMayor = false) {
   const total = Number(totalVenta);
   if (!Number.isFinite(total) || total <= 0) {
     throw errorVenta('El total de la venta no es válido.', 400);
@@ -769,15 +828,36 @@ function normalizeAndValidateSalePayments(pagosInput, totalVenta, tasaGeneral) {
     const forma = String(pago && (pago.forma_pago || pago.forma) || '').trim();
     if (!forma) throw errorVenta('Falta la forma de pago en el desglose.', 400);
 
+    const moneda = String(pago && pago.moneda || '').trim().toLowerCase();
+    if (moneda && moneda !== 'bs' && moneda !== 'usd') {
+      throw errorVenta(`La moneda de ${forma} no es válida.`, 400);
+    }
+
     const tasaLinea = Number(pago.tasa) > 0 ? Number(pago.tasa) : tasa;
     let montoUsd = Number(pago.monto_usd);
     let montoBs = Number(pago.monto_bs);
     montoUsd = Number.isFinite(montoUsd) && montoUsd > 0 ? montoUsd : 0;
     montoBs = Number.isFinite(montoBs) && montoBs > 0 ? montoBs : 0;
 
-    if (montoUsd > 0 && montoBs > 0 && tasaLinea > 0) {
+    if (moneda === 'bs') {
+      if (!(montoBs > 0)) {
+        throw errorVenta(`El monto en bolívares de ${forma} no es válido.`, 400);
+      }
+      if (!(tasaLinea > 0)) {
+        throw errorVenta(`No hay una tasa válida para convertir el pago en bolívares de ${forma}.`, 400);
+      }
+      if (!(cajaMayor && montoUsd > 0)) montoUsd = montoBs / tasaLinea;
+    } else if (moneda === 'usd') {
+      if (!(montoUsd > 0)) {
+        throw errorVenta(`El monto en dólares de ${forma} no es válido.`, 400);
+      }
+      if (tasaLinea > 0) montoBs = montoUsd * tasaLinea;
+    } else if (montoUsd > 0 && montoBs > 0 && tasaLinea > 0) {
       const montoUsdPorBs = montoBs / tasaLinea;
-      if (Math.abs(montoUsdPorBs - montoUsd) > 0.02) {
+      const montoBsPorUsd = montoUsd * tasaLinea;
+      const diferenciaUsd = Math.abs(montoUsdPorBs - montoUsd);
+      const diferenciaBs = Math.abs(montoBsPorUsd - montoBs);
+      if (diferenciaUsd > 0.02 && diferenciaBs > 1.01) {
         throw errorVenta(
           `Los montos en dólares y bolívares no coinciden para ${forma}.`,
           400
@@ -1181,7 +1261,7 @@ async function procesarVentaEnTransaccion(conn, itemsInput, clienteData, tipo_pa
   if (!(await tableExists(conn, 'venta_pagos'))) {
     throw new Error('No se pudo guardar la forma de pago: falta la tabla venta_pagos.');
   }
-  const pagos = normalizeAndValidateSalePayments(options.pagos, totalFinal, tasaPago);
+  const pagos = normalizeAndValidateSalePayments(options.pagos, totalFinal, tasaPago, !!options.cajaMayor);
   if (pagos.length) {
     for (const p of pagos) {
       await conn.query(
@@ -3809,7 +3889,7 @@ app.post('/api/productos', requiereRol('administrador'), requiereAuditoriaInvent
       if (req.file) safeUnlink(req.file.path);
       return res.status(400).json({ ok: false, error: 'Completa nombre, categoría y precio', message: 'Completa nombre, categoría y precio' });
     }
-    const totalInventario = inventario == null || inventario === '' ? 0 : Number(inventario);
+    let totalInventario = inventario == null || inventario === '' ? 0 : Number(inventario);
     if (!Number.isFinite(totalInventario) || totalInventario < 0) {
       if (req.file) safeUnlink(req.file.path);
       return res.status(400).json({ ok: false, error: 'Ingresa un stock inicial válido e igual o mayor que cero.' });
@@ -3904,6 +3984,16 @@ app.post('/api/productos', requiereRol('administrador'), requiereAuditoriaInvent
 
     if (usa_tallas && sumaTallas > totalInventario && totalInventario > 0) {
       return res.status(400).json({ ok: false, message: `La suma de las cantidades por talla (${sumaTallas}) excede el inventario total (${totalInventario}). Ajusta los valores.` });
+    }
+    if (usa_tallas && sumaTallas > 0) {
+      if (totalInventario > 0 && Math.abs(totalInventario - sumaTallas) > 0.000001) {
+        return res.status(400).json({
+          ok: false,
+          message: `El stock total (${totalInventario}) no coincide con la suma de tallas (${sumaTallas}). Ingresa el mismo valor o deja el stock total en 0.`
+        });
+      }
+      // Para productos con tallas, el detalle por talla es la fuente única.
+      totalInventario = sumaTallas;
     }
 
     // INSERT dinámico según columnas disponibles
@@ -4053,6 +4143,14 @@ app.put('/api/admin/productos/:id', requiereRol('administrador'), requiereAudito
     });
   }
   const agregaTallas = Array.isArray(cantidades) && cantidades.some((item) => Number(item && item.cantidad) > 0);
+  if (inventarioAdd > 0 && agregaTallas) {
+    if (req.file) safeUnlink(req.file.path);
+    return res.status(400).json({
+      ok: false,
+      message: 'No mezcles inventario general con cantidades por talla. Ajusta una sola fuente de stock.',
+      error: 'No mezcles inventario general con cantidades por talla.'
+    });
+  }
   if (motivoInventario.length > 255 || ((inventarioAdd > 0 || agregaTallas) && !motivoInventario)) {
     if (req.file) safeUnlink(req.file.path);
     return res.status(400).json({
@@ -4194,6 +4292,10 @@ app.put('/api/admin/productos/:id', requiereRol('administrador'), requiereAudito
       }
     } else {
       console.log(`[EDITAR PRODUCTO] No se enviaron cantidades por talla o el array está vacío`);
+    }
+
+    if (agregaTallas) {
+      await syncProductStockFromSizes(conn, Number(id));
     }
     
     await clearInventoryMovementContext(conn);
@@ -5357,6 +5459,7 @@ app.post('/api/caja/venta', requiereRol('caja'), requiereAuditoriaInventario, as
         id_caja,
         pagos,
         tasa,
+        cajaMayor: esCajaMayor,
         idempotencyKey: requestId || null,
         idempotencyHash: requestHash
       });

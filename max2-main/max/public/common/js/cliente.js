@@ -299,6 +299,13 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 });
             }
+            if (inventario_adicional > 0 && cantidades.length > 0) {
+                const message = 'No mezcles inventario general con cantidades por talla. Ajusta una sola fuente de stock.';
+                if (typeof showAdminToast === 'function') showAdminToast(message, 'error');
+                else alert(message);
+                if (typeof recoverKeyboardFocus === 'function') recoverKeyboardFocus('editInventario');
+                return;
+            }
             const motivoInventarioEl = document.getElementById('editInventarioMotivo');
             const motivoInventario = motivoInventarioEl ? motivoInventarioEl.value.trim() : '';
             if ((inventario_adicional > 0 || cantidades.length > 0) && !motivoInventario) {
